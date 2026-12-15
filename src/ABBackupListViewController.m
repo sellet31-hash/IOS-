@@ -158,7 +158,7 @@
             cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"shopee"];
         }
         NSArray<NSString *> *titles = @[@"一键备份七国", @"一键还原七国", @"一键清理七国"];
-        NSArray<NSString *> *details = @[@"合成一份备份，列表里只显示这一份", @"还原最近一份七国合集，也可在下面指定", @"只清理这七国的缓存和本地标识"];
+        NSArray<NSString *> *details = @[@"合成一份备份，列表里只显示这一份", @"先选择要还原的那一份七国备份", @"只清理这七国的缓存和本地标识"];
         NSArray<NSString *> *symbols = @[@"archivebox", @"arrow.counterclockwise", @"trash"];
         UIListContentConfiguration *config = [UIListContentConfiguration subtitleCellConfiguration];
         config.text = titles[indexPath.row];

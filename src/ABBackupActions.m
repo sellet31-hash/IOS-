@@ -291,26 +291,25 @@
     [self runShopeeSevenKind:0 fromViewController:controller completion:completion];
 }
 
-+ (ABBackupInfo *)preferredCombinedBackup {
-    NSArray<ABBackupInfo *> *backups = [ABBackupEngine allBackupsWithUnreadableCount:nil error:nil];
-    ABBackupInfo *newest = nil;
-    for (ABBackupInfo *backup in backups) {
-        if (!backup.combined) {
-            continue;
-        }
-        if (!newest || [backup.createdAt ?: [NSDate distantPast] compare:newest.createdAt ?: [NSDate distantPast]] == NSOrderedDescending) {
-            newest = backup;
-        }
-    }
-    return newest;
-}
-
 + (void)restoreShopeeSevenFromViewController:(UIViewController *)controller completion:(dispatch_block_t)completion {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        ABBackupInfo *backup = [self preferredCombinedBackup];
+        NSArray<ABBackupInfo *> *backups = [ABBackupEngine allBackupsWithUnreadableCount:nil error:nil];
+        NSMutableArray<ABBackupInfo *> *combined = [NSMutableArray array];
+        NSString *currentPath = nil;
+        NSDate *currentUsed = nil;
+        for (ABBackupInfo *backup in backups) {
+            if (!backup.combined) {
+                continue;
+            }
+            [combined addObject:backup];
+            if (backup.lastUsedAt && (!currentUsed || [backup.lastUsedAt compare:currentUsed] == NSOrderedDescending)) {
+                currentUsed = backup.lastUsedAt;
+                currentPath = backup.fileURL.path;
+            }
+        }
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (!backup) {
-                UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"没有七国备份" message:@"还没有七国合集。请先点「一键备份七国」，之后可以在列表里指定要还原的那一份。" preferredStyle:UIAlertControllerStyleAlert];
+            if (combined.count == 0) {
+                UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"没有七国备份" message:@"还没有七国合集。请先点「一键备份七国」，再从列表里指定要还原的那一份。" preferredStyle:UIAlertControllerStyleAlert];
                 [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
                 [self presentAlert:alert from:controller sourceView:nil];
                 if (completion) {
@@ -318,7 +317,23 @@
                 }
                 return;
             }
-            [self restoreShopeeBundle:backup fromViewController:controller completion:completion];
+            UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"选择七国备份" message:@"只还原选中的这一份，不会和其他备份混在一起。" preferredStyle:UIAlertControllerStyleActionSheet];
+            for (ABBackupInfo *backup in combined) {
+                NSString *when = ABFormatDate(backup.createdAt);
+                NSString *label = when.length > 0 ? [NSString stringWithFormat:@"%@ · %@", backup.preferredTitle, when] : backup.preferredTitle;
+                if (currentPath.length > 0 && [backup.fileURL.path isEqualToString:currentPath]) {
+                    label = [@"当前 · " stringByAppendingString:label];
+                }
+                [sheet addAction:[UIAlertAction actionWithTitle:label style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+                    [self restoreShopeeBundle:backup fromViewController:controller completion:completion];
+                }]];
+            }
+            [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:^(__unused UIAlertAction *action) {
+                if (completion) {
+                    completion();
+                }
+            }]];
+            [self presentAlert:sheet from:controller sourceView:controller.view];
         });
     });
 }
