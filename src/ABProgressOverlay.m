@@ -135,6 +135,17 @@
     }
 }
 
+- (void)updateCountMessage:(NSString *)message fraction:(double)fraction done:(NSUInteger)done total:(NSUInteger)total {
+    self.messageLabel.hidden = NO;
+    self.bytesLabel.hidden = NO;
+    self.messageHeight.active = NO;
+    self.bytesHeight.active = NO;
+    self.messageLabel.text = message.length ? message : @"正在处理";
+    float progress = total == 0 ? 0 : (float)MIN(MAX(fraction, 0), 1);
+    [self.progressView setProgress:progress animated:YES];
+    self.bytesLabel.text = [NSString stringWithFormat:@"%lu / %lu", (unsigned long)done, (unsigned long)total];
+}
+
 - (void)updateMessage:(NSString *)message fraction:(double)fraction bytesDone:(uint64_t)done bytesTotal:(uint64_t)total {
     if (self.messageLabel.hidden) {
         float progress = total == 0 ? 0 : (float)MIN(MAX(fraction, 0), 1);

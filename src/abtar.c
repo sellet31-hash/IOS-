@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <zlib.h>
 
 #if defined(_WIN32)
 #include <direct.h>
@@ -24,6 +25,7 @@
 
 struct abtar_writer {
     FILE *fp;
+    gzFile gz;
     abtar_progress_fn progress;
     void *progress_ctx;
     abtar_cancel_fn cancel;
@@ -33,6 +35,7 @@ struct abtar_writer {
 
 struct abtar_reader {
     FILE *fp;
+    gzFile gz;
     abtar_progress_fn progress;
     void *progress_ctx;
     int64_t payload_written;
@@ -195,17 +198,84 @@ static void put_checksum(unsigned char block[512]) {
     block[155] = ' ';
 }
 
-static abtar_status write_padding(FILE *fp, int64_t size) {
+static int writer_is_open(const abtar_writer *writer) {
+    return writer && (writer->fp || writer->gz);
+}
+
+static abtar_status writer_write(abtar_writer *writer, const void *bytes, size_t size) {
+    const char *cursor = (const char *)bytes;
+    size_t done = 0;
+    if (!writer_is_open(writer)) {
+        return ABTAR_ERR_IO;
+    }
+    if (writer->gz) {
+        while (done < size) {
+            size_t chunk = size - done;
+            int wrote;
+            if (chunk > 1u << 30) {
+                chunk = 1u << 30;
+            }
+            wrote = gzwrite(writer->gz, cursor + done, (unsigned)chunk);
+            if (wrote <= 0) {
+                return ABTAR_ERR_IO;
+            }
+            done += (size_t)wrote;
+        }
+        return ABTAR_OK;
+    }
+    return write_exact(writer->fp, bytes, size);
+}
+
+static abtar_status reader_pull(abtar_reader *reader, void *bytes, size_t size, size_t *out_got) {
+    if (!reader || !out_got) {
+        return ABTAR_ERR_IO;
+    }
+    if (reader->gz) {
+        int got = gzread(reader->gz, bytes, size > (1u << 30) ? (unsigned)(1u << 30) : (unsigned)size);
+        if (got < 0) {
+            return ABTAR_ERR_IO;
+        }
+        *out_got = (size_t)got;
+        return ABTAR_OK;
+    }
+    if (!reader->fp) {
+        return ABTAR_ERR_IO;
+    }
+    *out_got = fread(bytes, 1, size, reader->fp);
+    if (*out_got == 0 && ferror(reader->fp)) {
+        return ABTAR_ERR_IO;
+    }
+    return ABTAR_OK;
+}
+
+static abtar_status reader_read_exact(abtar_reader *reader, void *bytes, size_t size) {
+    char *cursor = (char *)bytes;
+    size_t done = 0;
+    while (done < size) {
+        size_t got = 0;
+        abtar_status status = reader_pull(reader, cursor + done, size - done, &got);
+        if (status != ABTAR_OK) {
+            return status;
+        }
+        if (got == 0) {
+            return ABTAR_ERR_FORMAT;
+        }
+        done += got;
+    }
+    return ABTAR_OK;
+}
+
+static abtar_status write_padding(abtar_writer *writer, int64_t size) {
     char zeros[512];
     int pad = (int)((512 - (size % 512)) % 512);
     if (pad == 0) {
         return ABTAR_OK;
     }
     memset(zeros, 0, sizeof(zeros));
-    return write_exact(fp, zeros, (size_t)pad);
+    return writer_write(writer, zeros, (size_t)pad);
 }
 
-static abtar_status write_header(FILE *fp, const char *name, const char *prefix, const char *linkname, int64_t size, int64_t mtime, uint32_t mode, char typeflag) {
+static abtar_status write_header(abtar_writer *writer, const char *name, const char *prefix, const char *linkname, int64_t size, int64_t mtime, uint32_t mode, char typeflag) {
     unsigned char block[512];
     uint64_t stored_size = size < 0 ? 0 : (uint64_t)size;
     memset(block, 0, sizeof(block));
@@ -242,7 +312,7 @@ static abtar_status write_header(FILE *fp, const char *name, const char *prefix,
         strncpy((char *)block + 345, prefix, 155);
     }
     put_checksum(block);
-    return write_exact(fp, block, 512);
+    return writer_write(writer, block, 512);
 }
 
 static int append_pax_record(char *destination, size_t capacity, size_t *used, const char *key, const char *value) {
@@ -345,20 +415,20 @@ static abtar_status emit_entry(abtar_writer *writer, const char *archive_path, c
             memset(linkname, 0, sizeof(linkname));
             memcpy(linkname, "link", 4);
         }
-        status = write_header(writer->fp, "@PaxHeader", "", "", (int64_t)body_used, mtime, 0644, 'x');
+        status = write_header(writer, "@PaxHeader", "", "", (int64_t)body_used, mtime, 0644, 'x');
         if (status != ABTAR_OK) {
             return status;
         }
-        status = write_exact(writer->fp, body, body_used);
+        status = writer_write(writer, body, body_used);
         if (status != ABTAR_OK) {
             return status;
         }
-        status = write_padding(writer->fp, (int64_t)body_used);
+        status = write_padding(writer, (int64_t)body_used);
         if (status != ABTAR_OK) {
             return status;
         }
     }
-    return write_header(writer->fp, name, prefix, linkname, need_size ? -1 : size, mtime, mode ? mode : (typeflag == '5' ? 0755 : 0644), typeflag);
+    return write_header(writer, name, prefix, linkname, need_size ? -1 : size, mtime, mode ? mode : (typeflag == '5' ? 0755 : 0644), typeflag);
 }
 
 static void clear_pax(abtar_reader *reader) {
@@ -370,11 +440,11 @@ static void clear_pax(abtar_reader *reader) {
     reader->pax_link[0] = '\0';
 }
 
-static abtar_status discard_bytes(FILE *fp, int64_t size) {
+static abtar_status discard_bytes(abtar_reader *reader, int64_t size) {
     char buffer[8192];
     while (size > 0) {
         size_t chunk = size > (int64_t)sizeof(buffer) ? sizeof(buffer) : (size_t)size;
-        abtar_status status = read_exact(fp, buffer, chunk);
+        abtar_status status = reader_read_exact(reader, buffer, chunk);
         if (status != ABTAR_OK) {
             return status;
         }
@@ -389,12 +459,12 @@ static abtar_status skip_payload(abtar_reader *reader) {
     if (!reader->payload_pending) {
         return ABTAR_OK;
     }
-    status = discard_bytes(reader->fp, reader->payload_left);
+    status = discard_bytes(reader, reader->payload_left);
     if (status != ABTAR_OK) {
         return status;
     }
     pad = (int)((512 - (reader->payload_size % 512)) % 512);
-    status = discard_bytes(reader->fp, pad);
+    status = discard_bytes(reader, pad);
     reader->payload_pending = 0;
     reader->payload_left = 0;
     return status;
@@ -607,20 +677,19 @@ static void report_writer_progress(abtar_writer *writer, int64_t amount) {
 
 abtar_status abtar_writer_create(const char *path, abtar_writer **out_writer) {
     abtar_writer *writer;
-    FILE *fp;
     if (!path || !out_writer) {
         return ABTAR_ERR_PATH;
     }
-    fp = fopen(path, "wb");
-    if (!fp) {
-        return ABTAR_ERR_IO;
-    }
     writer = (abtar_writer *)calloc(1, sizeof(*writer));
     if (!writer) {
-        fclose(fp);
         return ABTAR_ERR_NOMEM;
     }
-    writer->fp = fp;
+    writer->gz = gzopen(path, "wb1");
+    if (!writer->gz) {
+        free(writer);
+        return ABTAR_ERR_IO;
+    }
+    gzbuffer(writer->gz, 256 * 1024);
     *out_writer = writer;
     return ABTAR_OK;
 }
@@ -642,7 +711,7 @@ void abtar_writer_set_cancel(abtar_writer *writer, abtar_cancel_fn fn, void *ctx
 }
 
 abtar_status abtar_writer_add_dir(abtar_writer *writer, const char *archive_path, uint32_t mode, int64_t mtime) {
-    if (!writer || !writer->fp) {
+    if (!writer_is_open(writer)) {
         return ABTAR_ERR_IO;
     }
     if (cancelled(writer)) {
@@ -652,7 +721,7 @@ abtar_status abtar_writer_add_dir(abtar_writer *writer, const char *archive_path
 }
 
 abtar_status abtar_writer_add_symlink(abtar_writer *writer, const char *archive_path, const char *link_target, int64_t mtime) {
-    if (!writer || !writer->fp) {
+    if (!writer_is_open(writer)) {
         return ABTAR_ERR_IO;
     }
     if (!link_target || !link_target[0]) {
@@ -676,7 +745,7 @@ abtar_status abtar_writer_add_file(abtar_writer *writer, const char *archive_pat
     struct stat info;
     int descriptor = -1;
 #endif
-    if (!writer || !writer->fp || !source_path) {
+    if (!writer_is_open(writer) || !source_path) {
         return ABTAR_ERR_IO;
     }
     if (cancelled(writer)) {
@@ -729,7 +798,7 @@ abtar_status abtar_writer_add_file(abtar_writer *writer, const char *archive_pat
             fclose(input);
             return ABTAR_ERR_IO;
         }
-        status = write_exact(writer->fp, buffer, got);
+        status = writer_write(writer, buffer, got);
         if (status != ABTAR_OK) {
             fclose(input);
             return status;
@@ -738,7 +807,7 @@ abtar_status abtar_writer_add_file(abtar_writer *writer, const char *archive_pat
         report_writer_progress(writer, (int64_t)got);
     }
     fclose(input);
-    return write_padding(writer->fp, (int64_t)info.st_size);
+    return write_padding(writer, (int64_t)info.st_size);
 }
 
 abtar_status abtar_writer_finish(abtar_writer *writer) {
@@ -747,10 +816,15 @@ abtar_status abtar_writer_finish(abtar_writer *writer) {
     if (!writer) {
         return ABTAR_ERR_IO;
     }
-    if (writer->fp) {
+    if (writer_is_open(writer)) {
         memset(zeros, 0, sizeof(zeros));
-        status = write_exact(writer->fp, zeros, sizeof(zeros));
-        if (fclose(writer->fp) != 0 && status == ABTAR_OK) {
+        status = writer_write(writer, zeros, sizeof(zeros));
+        if (writer->gz) {
+            if (gzclose(writer->gz) != Z_OK && status == ABTAR_OK) {
+                status = ABTAR_ERR_IO;
+            }
+            writer->gz = NULL;
+        } else if (fclose(writer->fp) != 0 && status == ABTAR_OK) {
             status = ABTAR_ERR_IO;
         }
         writer->fp = NULL;
@@ -763,6 +837,10 @@ void abtar_writer_cancel(abtar_writer *writer) {
     if (!writer) {
         return;
     }
+    if (writer->gz) {
+        gzclose(writer->gz);
+        writer->gz = NULL;
+    }
     if (writer->fp) {
         fclose(writer->fp);
         writer->fp = NULL;
@@ -773,7 +851,16 @@ void abtar_writer_cancel(abtar_writer *writer) {
 abtar_status abtar_reader_open(const char *path, abtar_reader **out_reader) {
     abtar_reader *reader;
     FILE *fp = fopen(path, "rb");
+    unsigned char magic[2];
+    size_t sniffed = 0;
+    int gzip = 0;
     if (!fp) {
+        return ABTAR_ERR_IO;
+    }
+    sniffed = fread(magic, 1, 2, fp);
+    gzip = sniffed == 2 && magic[0] == 0x1f && magic[1] == 0x8b;
+    if (!gzip && fseek(fp, 0, SEEK_SET) != 0) {
+        fclose(fp);
         return ABTAR_ERR_IO;
     }
     reader = (abtar_reader *)calloc(1, sizeof(*reader));
@@ -781,7 +868,17 @@ abtar_status abtar_reader_open(const char *path, abtar_reader **out_reader) {
         fclose(fp);
         return ABTAR_ERR_NOMEM;
     }
-    reader->fp = fp;
+    if (gzip) {
+        fclose(fp);
+        reader->gz = gzopen(path, "rb");
+        if (!reader->gz) {
+            free(reader);
+            return ABTAR_ERR_IO;
+        }
+        gzbuffer(reader->gz, 256 * 1024);
+    } else {
+        reader->fp = fp;
+    }
     *out_reader = reader;
     return ABTAR_OK;
 }
@@ -795,7 +892,7 @@ void abtar_reader_set_progress(abtar_reader *reader, abtar_progress_fn fn, void 
 }
 
 abtar_status abtar_reader_next(abtar_reader *reader, abtar_entry *out_entry) {
-    if (!reader || !reader->fp || !out_entry) {
+    if (!reader || (!reader->fp && !reader->gz) || !out_entry) {
         return ABTAR_ERR_IO;
     }
     if (reader->payload_pending) {
@@ -806,7 +903,8 @@ abtar_status abtar_reader_next(abtar_reader *reader, abtar_entry *out_entry) {
     }
     for (;;) {
         unsigned char block[512];
-        size_t got = fread(block, 1, 512, reader->fp);
+        size_t got = 0;
+        abtar_status pulled = reader_pull(reader, block, 512, &got);
         char typeflag;
         char ustar_name[101];
         char ustar_prefix[156];
@@ -815,11 +913,25 @@ abtar_status abtar_reader_next(abtar_reader *reader, abtar_entry *out_entry) {
         int64_t entry_size;
         int all_zero = 1;
         size_t index;
+        if (pulled != ABTAR_OK) {
+            return pulled;
+        }
         if (got == 0) {
             return ABTAR_EOF;
         }
         if (got < 512) {
-            return ABTAR_ERR_FORMAT;
+            size_t filled = got;
+            while (filled < 512) {
+                size_t more = 0;
+                pulled = reader_pull(reader, block + filled, 512 - filled, &more);
+                if (pulled != ABTAR_OK) {
+                    return pulled;
+                }
+                if (more == 0) {
+                    return ABTAR_ERR_FORMAT;
+                }
+                filled += more;
+            }
         }
         for (index = 0; index < 512; index++) {
             if (block[index] != 0) {
@@ -848,14 +960,14 @@ abtar_status abtar_reader_next(abtar_reader *reader, abtar_entry *out_entry) {
             if (!body) {
                 return ABTAR_ERR_NOMEM;
             }
-            status = read_exact(reader->fp, body, (size_t)header_size);
+            status = reader_read_exact(reader, body, (size_t)header_size);
             if (status != ABTAR_OK) {
                 free(body);
                 return status;
             }
             body[header_size] = '\0';
             pad = (int)((512 - (header_size % 512)) % 512);
-            status = discard_bytes(reader->fp, pad);
+            status = discard_bytes(reader, pad);
             if (status != ABTAR_OK) {
                 free(body);
                 return status;
@@ -946,14 +1058,14 @@ abtar_status abtar_reader_slurp_current(abtar_reader *reader, void **out_bytes, 
     if (!buffer) {
         return ABTAR_ERR_NOMEM;
     }
-    status = read_exact(reader->fp, buffer, (size_t)reader->payload_size);
+    status = reader_read_exact(reader, buffer, (size_t)reader->payload_size);
     if (status != ABTAR_OK) {
         free(buffer);
         return status;
     }
     buffer[reader->payload_size] = '\0';
     pad = (int)((512 - (reader->payload_size % 512)) % 512);
-    status = discard_bytes(reader->fp, pad);
+    status = discard_bytes(reader, pad);
     if (status != ABTAR_OK) {
         free(buffer);
         return status;
@@ -1012,7 +1124,7 @@ abtar_status abtar_reader_extract_current(abtar_reader *reader, const char *dest
     while (reader->payload_left > 0) {
         char buffer[262144];
         size_t chunk = reader->payload_left > (int64_t)sizeof(buffer) ? sizeof(buffer) : (size_t)reader->payload_left;
-        status = read_exact(reader->fp, buffer, chunk);
+        status = reader_read_exact(reader, buffer, chunk);
         if (status != ABTAR_OK) {
             fclose(output);
             return status;
@@ -1029,7 +1141,7 @@ abtar_status abtar_reader_extract_current(abtar_reader *reader, const char *dest
         return ABTAR_ERR_IO;
     }
     pad = (int)((512 - (reader->payload_size % 512)) % 512);
-    status = discard_bytes(reader->fp, pad);
+    status = discard_bytes(reader, pad);
     reader->payload_pending = 0;
 #if !defined(_WIN32)
     if (reader->current.mode) {
@@ -1042,6 +1154,9 @@ abtar_status abtar_reader_extract_current(abtar_reader *reader, const char *dest
 void abtar_reader_close(abtar_reader *reader) {
     if (!reader) {
         return;
+    }
+    if (reader->gz) {
+        gzclose(reader->gz);
     }
     if (reader->fp) {
         fclose(reader->fp);

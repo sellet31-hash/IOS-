@@ -24,7 +24,11 @@
 @property (nonatomic, copy) dispatch_block_t completion;
 @property (nonatomic, strong) ABProgressOverlay *overlay;
 @property (nonatomic, copy) NSString *actionTitle;
-@property (nonatomic) BOOL restoring;
+@property (nonatomic) NSInteger kind;
+@property (nonatomic) NSUInteger inflight;
+@property (nonatomic, strong) NSMutableArray<ABBackupEngine *> *engines;
+@property (nonatomic, strong) NSMutableArray<NSString *> *activeNames;
+@property (nonatomic) BOOL didFinish;
 @end
 
 @implementation ABShopeeBatch
@@ -247,9 +251,9 @@
     return used ?: newest;
 }
 
-+ (NSArray<ABShopeeJob *> *)jobsForRestore:(BOOL)restore {
++ (NSArray<ABShopeeJob *> *)jobsForKind:(NSInteger)kind {
     [[ABAppLibrary sharedLibrary] reload];
-    NSArray<ABBackupInfo *> *backups = restore ? [ABBackupEngine allBackupsWithUnreadableCount:nil error:nil] : nil;
+    NSArray<ABBackupInfo *> *backups = kind == 1 ? [ABBackupEngine allBackupsWithUnreadableCount:nil error:nil] : nil;
     NSMutableArray<ABShopeeJob *> *jobs = [NSMutableArray array];
     for (ABShopeeMarket *market in [ABShopeeMarkets countries]) {
         ABShopeeJob *job = [ABShopeeJob new];
@@ -257,7 +261,7 @@
         ABAppInfo *app = [self installedShopeeApp:market];
         if (!app) {
             job.skipReason = @"未安装";
-        } else if (restore) {
+        } else if (kind == 1) {
             ABBackupInfo *backup = [self preferredBackupForBundle:app.bundleIdentifier in:backups];
             if (!backup) {
                 backup = [self preferredBackupForBundle:market.bundleIdentifier in:backups];
@@ -276,25 +280,41 @@
 }
 
 + (void)backupShopeeSevenFromViewController:(UIViewController *)controller completion:(dispatch_block_t)completion {
-    [self runShopeeSevenRestoring:NO fromViewController:controller completion:completion];
+    [self runShopeeSevenKind:0 fromViewController:controller completion:completion];
 }
 
 + (void)restoreShopeeSevenFromViewController:(UIViewController *)controller completion:(dispatch_block_t)completion {
-    [self runShopeeSevenRestoring:YES fromViewController:controller completion:completion];
+    [self runShopeeSevenKind:1 fromViewController:controller completion:completion];
 }
 
-+ (void)runShopeeSevenRestoring:(BOOL)restoring fromViewController:(UIViewController *)controller completion:(dispatch_block_t)completion {
++ (void)cleanShopeeSevenFromViewController:(UIViewController *)controller completion:(dispatch_block_t)completion {
+    [self runShopeeSevenKind:2 fromViewController:controller completion:completion];
+}
+
++ (NSString *)titleForKind:(NSInteger)kind {
+    if (kind == 1) {
+        return @"还原";
+    }
+    if (kind == 2) {
+        return @"清理";
+    }
+    return @"备份";
+}
+
++ (void)runShopeeSevenKind:(NSInteger)kind fromViewController:(UIViewController *)controller completion:(dispatch_block_t)completion {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSArray<ABShopeeJob *> *jobs = [self jobsForRestore:restoring];
+        NSArray<ABShopeeJob *> *jobs = [self jobsForKind:kind];
         dispatch_async(dispatch_get_main_queue(), ^{
             ABShopeeBatch *batch = [ABShopeeBatch new];
             batch.jobs = jobs;
             batch.controller = controller;
             batch.completion = completion;
-            batch.restoring = restoring;
-            batch.actionTitle = restoring ? @"还原" : @"备份";
+            batch.kind = kind;
+            batch.actionTitle = [self titleForKind:kind];
             batch.doneNames = [NSMutableArray array];
             batch.notes = [NSMutableArray array];
+            batch.engines = [NSMutableArray array];
+            batch.activeNames = [NSMutableArray array];
             NSUInteger runnable = 0;
             for (ABShopeeJob *job in jobs) {
                 if (job.skipReason.length > 0) {
@@ -307,15 +327,17 @@
                 [self finishShopeeBatch:batch];
                 return;
             }
-            ABBackupEngine *engine = [ABBackupEngine sharedEngine];
-            batch.overlay = [ABProgressOverlay showInView:[self hostViewForController:controller] title:restoring ? @"正在还原虾皮七国" : @"正在备份虾皮七国" cancelHandler:^{
+            NSString *overlayTitle = kind == 1 ? @"正在还原虾皮七国" : (kind == 2 ? @"正在清理虾皮七国" : @"正在备份虾皮七国");
+            batch.overlay = [ABProgressOverlay showInView:[self hostViewForController:controller] title:overlayTitle cancelHandler:^{
                 batch.cancelled = YES;
-                [engine cancel];
+                for (ABBackupEngine *engine in batch.engines) {
+                    [engine cancel];
+                }
             }];
-            if (restoring) {
+            if (kind == 1) {
                 [batch.overlay setShowsOnlyProgress:YES];
             }
-            [self advanceShopeeBatch:batch];
+            [self pumpShopeeBatch:batch];
         });
     });
 }
@@ -330,60 +352,78 @@
     return jobs;
 }
 
-+ (void)advanceShopeeBatch:(ABShopeeBatch *)batch {
-    if (batch.cancelled) {
-        [batch.notes addObject:@"已停止，后面的国家没有继续"];
-        [self finishShopeeBatch:batch];
++ (void)refreshShopeeBatch:(ABShopeeBatch *)batch {
+    NSUInteger total = [self runnableJobs:batch].count;
+    double fraction = total == 0 ? 0 : (double)batch.doneNames.count / (double)total;
+    NSString *names = batch.activeNames.count > 0 ? [batch.activeNames componentsJoinedByString:@"、"] : batch.actionTitle;
+    [batch.overlay updateCountMessage:[NSString stringWithFormat:@"%@（同时 %lu 个）", names, (unsigned long)MAX(batch.inflight, 1)] fraction:fraction done:batch.doneNames.count total:MAX(total, 1)];
+}
+
++ (void)pumpShopeeBatch:(ABShopeeBatch *)batch {
+    if (batch.didFinish) {
         return;
     }
     NSArray<ABShopeeJob *> *runnable = [self runnableJobs:batch];
-    if (batch.index >= runnable.count) {
-        [self finishShopeeBatch:batch];
-        return;
-    }
-    ABShopeeJob *job = runnable[batch.index];
-    NSUInteger position = batch.index + 1;
-    NSUInteger total = runnable.count;
-    ABBackupEngine *engine = [ABBackupEngine sharedEngine];
-    ABProgressBlock progress = ^(NSString *message, double fraction, uint64_t bytesDone, uint64_t bytesTotal) {
-        (void)message;
-        double overall = total == 0 ? 0 : ((double)batch.index + MIN(MAX(fraction, 0), 1)) / (double)total;
-        [batch.overlay updateMessage:[NSString stringWithFormat:@"%@ %lu/%lu", job.name, (unsigned long)position, (unsigned long)total] fraction:overall bytesDone:bytesDone bytesTotal:bytesTotal];
-    };
-    ABShopeeBatch *held = batch;
-    void (^next)(NSError *) = ^(NSError *error) {
-        if (error.code == ABErrorCancelled && [error.domain isEqualToString:ABErrorDomain]) {
-            held.cancelled = YES;
-            [self advanceShopeeBatch:held];
-            return;
-        }
-        if (error) {
-            [held.notes addObject:[NSString stringWithFormat:@"%@：%@", job.name, error.localizedDescription ?: @"没有完成"]];
+    while (!batch.cancelled && batch.inflight < 3 && batch.index < runnable.count) {
+        ABShopeeJob *job = runnable[batch.index];
+        batch.index += 1;
+        batch.inflight += 1;
+        [batch.activeNames addObject:job.name];
+        ABBackupEngine *engine = [ABBackupEngine new];
+        [batch.engines addObject:engine];
+        ABShopeeBatch *held = batch;
+        void (^next)(NSError *) = ^(NSError *error) {
+            held.inflight -= 1;
+            [held.activeNames removeObject:job.name];
+            if (error.code == ABErrorCancelled && [error.domain isEqualToString:ABErrorDomain]) {
+                held.cancelled = YES;
+            } else if (error) {
+                [held.notes addObject:[NSString stringWithFormat:@"%@：%@", job.name, error.localizedDescription ?: @"没有完成"]];
+            } else {
+                [held.doneNames addObject:job.name];
+            }
+            [self pumpShopeeBatch:held];
+        };
+        if (batch.kind == 1) {
+            [engine restoreBackupAtURL:job.backup.fileURL bundleIdentifier:job.backup.bundleIdentifier progress:^(__unused NSString *message, __unused double fraction, __unused uint64_t bytesDone, __unused uint64_t bytesTotal) {
+                [self refreshShopeeBatch:held];
+            } completion:^(NSArray<NSString *> *warnings, NSError *error) {
+                if (!error) {
+                    [ABBackupEngine markBackupUsedAtURL:job.backup.fileURL];
+                }
+                if (warnings.count > 0 && !error) {
+                    [held.notes addObject:[NSString stringWithFormat:@"%@：%@", job.name, [warnings componentsJoinedByString:@" "]]];
+                }
+                next(error);
+            }];
+        } else if (batch.kind == 2) {
+            [engine cleanApp:job.app progress:^(__unused NSString *message, __unused double fraction, __unused uint64_t bytesDone, __unused uint64_t bytesTotal) {
+                [self refreshShopeeBatch:held];
+            } completion:^(NSError *error) {
+                next(error);
+            }];
         } else {
-            [held.doneNames addObject:job.name];
+            [engine backupApp:job.app options:[ABBackupOptions currentOptions] progress:^(__unused NSString *message, __unused double fraction, __unused uint64_t bytesDone, __unused uint64_t bytesTotal) {
+                [self refreshShopeeBatch:held];
+            } completion:^(__unused NSURL *archiveURL, NSError *error) {
+                next(error);
+            }];
         }
-        held.index += 1;
-        [self advanceShopeeBatch:held];
-    };
-    if (batch.restoring) {
-        [engine restoreBackupAtURL:job.backup.fileURL bundleIdentifier:job.backup.bundleIdentifier progress:progress completion:^(NSArray<NSString *> *warnings, NSError *error) {
-            if (!error) {
-                [ABBackupEngine markBackupUsedAtURL:job.backup.fileURL];
-            }
-            if (warnings.count > 0 && !error) {
-                [held.notes addObject:[NSString stringWithFormat:@"%@：%@", job.name, [warnings componentsJoinedByString:@" "]]];
-            }
-            next(error);
-        }];
-        return;
     }
-    [engine backupApp:job.app options:[ABBackupOptions currentOptions] progress:progress completion:^(NSURL *archiveURL, NSError *error) {
-        (void)archiveURL;
-        next(error);
-    }];
+    [self refreshShopeeBatch:batch];
+    if (batch.inflight == 0 && (batch.cancelled || batch.index >= runnable.count)) {
+        if (batch.cancelled) {
+            [batch.notes addObject:@"已停止，还没开始的国家没有继续"];
+        }
+        [self finishShopeeBatch:batch];
+    }
 }
 
 + (void)finishShopeeBatch:(ABShopeeBatch *)batch {
+    if (batch.didFinish) {
+        return;
+    }
+    batch.didFinish = YES;
     [batch.overlay dismiss];
     batch.overlay = nil;
     if (batch.completion) {

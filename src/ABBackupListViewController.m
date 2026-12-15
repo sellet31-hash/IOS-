@@ -139,7 +139,7 @@
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (section == 0) {
-        return 2;
+        return 3;
     }
     if (!self.loaded) {
         return 1;
@@ -157,12 +157,14 @@
         if (!cell) {
             cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"shopee"];
         }
-        BOOL backup = indexPath.row == 0;
+        NSArray<NSString *> *titles = @[@"一键备份七国", @"一键还原七国", @"一键清理七国"];
+        NSArray<NSString *> *details = @[@"最多 3 国同时备份，文件自动压缩", @"最多 3 国同时还原最近使用的备份", @"只清理这七国的缓存和本地标识"];
+        NSArray<NSString *> *symbols = @[@"archivebox", @"arrow.counterclockwise", @"trash"];
         UIListContentConfiguration *config = [UIListContentConfiguration subtitleCellConfiguration];
-        config.text = backup ? @"一键备份七国" : @"一键还原七国";
-        config.secondaryText = backup ? @"只备份已安装的七国虾皮" : @"只还原这七国最近使用的备份";
+        config.text = titles[indexPath.row];
+        config.secondaryText = details[indexPath.row];
         config.secondaryTextProperties.color = UIColor.secondaryLabelColor;
-        config.image = [UIImage systemImageNamed:backup ? @"archivebox" : @"arrow.counterclockwise"];
+        config.image = [UIImage systemImageNamed:symbols[indexPath.row]];
         config.imageProperties.tintColor = ABAccentColor();
         cell.contentConfiguration = config;
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
@@ -204,7 +206,7 @@
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0) {
-        return [NSString stringWithFormat:@"只处理%@。对应 sg、my、id、th、vn、ph、br，不含台湾，也不动其他应用。", [ABShopeeMarkets countryList]];
+        return [NSString stringWithFormat:@"只处理%@。不含台湾，也不动其他应用。新备份会压缩保存，最多 3 个国家同时进行。", [ABShopeeMarkets countryList]];
     }
     if (!self.loaded) {
         return nil;
@@ -258,8 +260,12 @@
             [ABBackupActions backupShopeeSevenFromViewController:self completion:^{
                 [self reloadBackups];
             }];
-        } else {
+        } else if (indexPath.row == 1) {
             [ABBackupActions restoreShopeeSevenFromViewController:self completion:^{
+                [self reloadBackups];
+            }];
+        } else {
+            [ABBackupActions cleanShopeeSevenFromViewController:self completion:^{
                 [self reloadBackups];
             }];
         }

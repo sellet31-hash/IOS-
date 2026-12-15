@@ -716,7 +716,7 @@ static uint64_t ABFreeBytes(NSString *path) {
         }
         return nil;
     }
-    [self report:progress message:@"正在打包" done:0 total:MAX(total, 1) force:YES];
+    [self report:progress message:@"正在压缩打包" done:0 total:MAX(total, 1) force:YES];
     NSError *writeError = nil;
     BOOL wrote = [ABTarArchive writeManifestAtPath:manifestPath items:items toURL:destination onProgress:^(NSString *path, uint64_t bytesWritten) {
         [self report:progress message:path.length ? path : @"正在打包" done:bytesWritten total:MAX(total, 1) force:NO];

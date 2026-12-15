@@ -28,6 +28,7 @@ AppBackup_FILES := \
 	src/abtar.c
 
 AppBackup_FRAMEWORKS := UIKit CoreGraphics QuartzCore
+AppBackup_LIBRARIES := z
 AppBackup_CFLAGS := -fobjc-arc -Isrc -Wno-deprecated-declarations -Wno-unused-command-line-argument
 AppBackup_CODESIGN_FLAGS := -Sentitlements.plist
 AppBackup_INSTALL_PATH := /Applications
