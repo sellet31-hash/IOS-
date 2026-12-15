@@ -7,6 +7,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy) NSString *name;
 @end
 
+FOUNDATION_EXPORT NSString *const ABShopeeSevenBundleIdentifier;
+
 @interface ABShopeeMarkets : NSObject
 + (NSArray<ABShopeeMarket *> *)countries;
 + (NSString *)countryList;

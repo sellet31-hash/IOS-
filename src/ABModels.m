@@ -64,6 +64,9 @@ NSString *ABFormatDate(NSDate *date) {
 
 - (NSString *)summaryText {
     NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    if (self.combined) {
+        [parts addObject:@"七国合集"];
+    }
     NSString *created = ABFormatDate(self.createdAt);
     if (created.length > 0) {
         [parts addObject:[NSString stringWithFormat:@"备份于 %@", created]];

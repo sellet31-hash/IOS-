@@ -25,6 +25,12 @@ typedef void (^ABRestoreCompletion)(NSArray<NSString *> *_Nullable warnings, NSE
           options:(ABBackupOptions *)options
          progress:(nullable ABProgressBlock)progress
        completion:(ABBackupCompletion)completion;
+- (void)backupApp:(ABAppInfo *)app
+          options:(ABBackupOptions *)options
+      toDirectory:(nullable NSURL *)directory
+         progress:(nullable ABProgressBlock)progress
+       completion:(ABBackupCompletion)completion;
++ (nullable NSURL *)writeShopeeBundleWithMembers:(NSArray<NSDictionary *> *)members error:(NSError *_Nullable *_Nullable)error;
 - (void)cleanApp:(ABAppInfo *)app
         progress:(nullable ABProgressBlock)progress
       completion:(void (^)(NSError *_Nullable error))completion;

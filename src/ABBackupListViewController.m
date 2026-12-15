@@ -158,7 +158,7 @@
             cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"shopee"];
         }
         NSArray<NSString *> *titles = @[@"一键备份七国", @"一键还原七国", @"一键清理七国"];
-        NSArray<NSString *> *details = @[@"最多 3 国同时备份，文件自动压缩", @"最多 3 国同时还原最近使用的备份", @"只清理这七国的缓存和本地标识"];
+        NSArray<NSString *> *details = @[@"合成一份备份，列表里只显示这一份", @"还原最近一份七国合集，也可在下面指定", @"只清理这七国的缓存和本地标识"];
         NSArray<NSString *> *symbols = @[@"archivebox", @"arrow.counterclockwise", @"trash"];
         UIListContentConfiguration *config = [UIListContentConfiguration subtitleCellConfiguration];
         config.text = titles[indexPath.row];
@@ -206,7 +206,7 @@
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0) {
-        return [NSString stringWithFormat:@"只处理%@。不含台湾，也不动其他应用。新备份会压缩保存，最多 3 个国家同时进行。", [ABShopeeMarkets countryList]];
+        return [NSString stringWithFormat:@"只处理%@。不含台湾。七国会合成一份备份，点某一份即可还原，备注用来区分不同的包。", [ABShopeeMarkets countryList]];
     }
     if (!self.loaded) {
         return nil;
@@ -220,7 +220,7 @@
     if (self.unreadableCount > 0) {
         return [NSString stringWithFormat:@"有 %lu 个文件无法读取。可用的备份在「文件」App 的「应用备份 / Backups」。", (unsigned long)self.unreadableCount];
     }
-    return @"带对勾的是该应用当前使用的备份。点一份备份可以恢复、改名或分享。";
+    return @"带对勾的是当前使用的备份。点一份可以还原、改备注或分享。七国合集只显示为一份。";
 }
 
 - (void)presentActionsForBackup:(ABBackupInfo *)backup sourceView:(UIView *)sourceView {
@@ -231,7 +231,7 @@
             [self reloadBackups];
         }];
     }]];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"修改名称" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+    [sheet addAction:[UIAlertAction actionWithTitle:@"备注" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
         [ABBackupActions renameBackup:backup fromViewController:self completion:^{
             [self reloadBackups];
         }];

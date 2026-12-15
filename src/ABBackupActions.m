@@ -3,12 +3,14 @@
 #import "ABBackupEngine.h"
 #import "ABProgressOverlay.h"
 #import "ABShopeeMarkets.h"
+#import "ABTarArchive.h"
 
 @interface ABShopeeJob : NSObject
 @property (nonatomic, copy) NSString *name;
 @property (nonatomic, strong, nullable) ABAppInfo *app;
 @property (nonatomic, strong, nullable) ABBackupInfo *backup;
 @property (nonatomic, copy, nullable) NSString *skipReason;
+@property (nonatomic, copy, nullable) NSURL *outputURL;
 @end
 
 @implementation ABShopeeJob
@@ -29,6 +31,8 @@
 @property (nonatomic, strong) NSMutableArray<ABBackupEngine *> *engines;
 @property (nonatomic, strong) NSMutableArray<NSString *> *activeNames;
 @property (nonatomic) BOOL didFinish;
+@property (nonatomic) BOOL packing;
+@property (nonatomic, copy) NSURL *tempDirectory;
 @end
 
 @implementation ABShopeeBatch
@@ -127,6 +131,10 @@
 
 + (void)confirmRestore:(ABBackupInfo *)backup fromViewController:(UIViewController *)controller sourceView:(UIView *)sourceView completion:(dispatch_block_t)completion {
     (void)sourceView;
+    if (backup.combined) {
+        [self restoreShopeeBundle:backup fromViewController:controller completion:completion];
+        return;
+    }
     [self restoreBackup:backup fromViewController:controller completion:completion];
 }
 
@@ -167,7 +175,7 @@
 }
 
 + (void)renameBackup:(ABBackupInfo *)backup fromViewController:(UIViewController *)controller completion:(dispatch_block_t)completion {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"修改备份名" message:@"用这个名字标记用途。留空就恢复成应用原名。上次使用时间会在恢复成功后自动记录。" preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"备份备注" message:@"用备注区分这份备份，例如主号或新号。留空就恢复成原来的名称。" preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *textField) {
         textField.text = backup.customName;
         textField.placeholder = backup.displayName;
@@ -283,8 +291,157 @@
     [self runShopeeSevenKind:0 fromViewController:controller completion:completion];
 }
 
++ (ABBackupInfo *)preferredCombinedBackup {
+    NSArray<ABBackupInfo *> *backups = [ABBackupEngine allBackupsWithUnreadableCount:nil error:nil];
+    ABBackupInfo *used = nil;
+    ABBackupInfo *newest = nil;
+    for (ABBackupInfo *backup in backups) {
+        if (!backup.combined) {
+            continue;
+        }
+        if (!newest || [backup.createdAt ?: [NSDate distantPast] compare:newest.createdAt ?: [NSDate distantPast]] == NSOrderedDescending) {
+            newest = backup;
+        }
+        if (backup.lastUsedAt && (!used || [backup.lastUsedAt compare:used.lastUsedAt] == NSOrderedDescending)) {
+            used = backup;
+        }
+    }
+    return used ?: newest;
+}
+
 + (void)restoreShopeeSevenFromViewController:(UIViewController *)controller completion:(dispatch_block_t)completion {
-    [self runShopeeSevenKind:1 fromViewController:controller completion:completion];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        ABBackupInfo *backup = [self preferredCombinedBackup];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!backup) {
+                UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"没有七国备份" message:@"还没有七国合集。请先点「一键备份七国」，之后可以在列表里指定要还原的那一份。" preferredStyle:UIAlertControllerStyleAlert];
+                [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+                [self presentAlert:alert from:controller sourceView:nil];
+                if (completion) {
+                    completion();
+                }
+                return;
+            }
+            [self restoreShopeeBundle:backup fromViewController:controller completion:completion];
+        });
+    });
+}
+
++ (void)restoreShopeeBundle:(ABBackupInfo *)backup fromViewController:(UIViewController *)controller completion:(dispatch_block_t)completion {
+    ABBackupEngine *engine = [ABBackupEngine new];
+    ABProgressOverlay *overlay = [ABProgressOverlay showInView:[self hostViewForController:controller] title:@"正在读取七国备份" cancelHandler:^{
+        [engine cancel];
+    }];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSDictionary *manifest = nil;
+        NSError *readError = nil;
+        BOOL ok = [ABTarArchive summarizeArchiveAtURL:backup.fileURL manifest:&manifest uncompressedBytes:NULL error:&readError];
+        NSArray *members = ok && [manifest[@"members"] isKindOfClass:[NSArray class]] ? manifest[@"members"] : nil;
+        if (!ok || members.count == 0) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [overlay dismiss];
+                UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"无法还原" message:readError.localizedDescription ?: @"这份七国备份里没有国家数据" preferredStyle:UIAlertControllerStyleAlert];
+                [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+                [self presentAlert:alert from:controller sourceView:nil];
+                if (completion) {
+                    completion();
+                }
+            });
+            return;
+        }
+        NSURL *temp = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"ab-seven-%@", [NSUUID UUID].UUIDString]] isDirectory:YES];
+        NSError *extractError = nil;
+        BOOL extracted = [ABTarArchive extractArchiveAtURL:backup.fileURL toURL:temp onProgress:nil shouldStop:^BOOL{
+            return engine.cancelled;
+        } error:&extractError];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [overlay dismiss];
+            if (!extracted) {
+                [[NSFileManager defaultManager] removeItemAtURL:temp error:nil];
+                if (!(extractError.code == ABErrorCancelled && [extractError.domain isEqualToString:ABErrorDomain])) {
+                    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"无法还原" message:extractError.localizedDescription ?: @"解压七国备份失败" preferredStyle:UIAlertControllerStyleAlert];
+                    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+                    [self presentAlert:alert from:controller sourceView:nil];
+                }
+                if (completion) {
+                    completion();
+                }
+                return;
+            }
+            NSMutableArray<ABShopeeJob *> *jobs = [NSMutableArray array];
+            [[ABAppLibrary sharedLibrary] reload];
+            for (NSDictionary *member in members) {
+                if (![member isKindOfClass:[NSDictionary class]]) {
+                    continue;
+                }
+                NSString *bundleID = [member[@"bundleIdentifier"] isKindOfClass:[NSString class]] ? member[@"bundleIdentifier"] : @"";
+                NSString *name = [member[@"displayName"] isKindOfClass:[NSString class]] ? member[@"displayName"] : bundleID;
+                NSString *file = [member[@"file"] isKindOfClass:[NSString class]] ? member[@"file"] : @"";
+                ABShopeeJob *job = [ABShopeeJob new];
+                job.name = name.length ? name : bundleID;
+                NSURL *memberURL = temp;
+                NSString *folder = file.stringByDeletingLastPathComponent;
+                if (folder.length > 0 && ![folder isEqualToString:@"."]) {
+                    memberURL = [memberURL URLByAppendingPathComponent:folder];
+                }
+                if (file.lastPathComponent.length > 0) {
+                    memberURL = [memberURL URLByAppendingPathComponent:file.lastPathComponent];
+                } else {
+                    memberURL = nil;
+                }
+                if (bundleID.length == 0 || !memberURL || ![[NSFileManager defaultManager] fileExistsAtPath:memberURL.path]) {
+                    job.skipReason = @"备份内容缺失";
+                } else if (![[ABAppLibrary sharedLibrary] appForBundleIdentifier:bundleID]) {
+                    job.skipReason = @"未安装";
+                } else {
+                    ABBackupInfo *inner = [ABBackupInfo new];
+                    inner.fileURL = memberURL;
+                    inner.bundleIdentifier = bundleID;
+                    inner.displayName = job.name;
+                    job.backup = inner;
+                }
+                [jobs addObject:job];
+            }
+            ABShopeeBatch *batch = [ABShopeeBatch new];
+            batch.jobs = jobs;
+            batch.controller = controller;
+            batch.completion = ^{
+                [[NSFileManager defaultManager] removeItemAtURL:temp error:nil];
+                if (batch.doneNames.count > 0) {
+                    [ABBackupEngine markBackupUsedAtURL:backup.fileURL];
+                }
+                if (completion) {
+                    completion();
+                }
+            };
+            batch.kind = 1;
+            batch.actionTitle = @"还原";
+            batch.doneNames = [NSMutableArray array];
+            batch.notes = [NSMutableArray array];
+            batch.engines = [NSMutableArray array];
+            batch.activeNames = [NSMutableArray array];
+            NSUInteger runnable = 0;
+            for (ABShopeeJob *job in jobs) {
+                if (job.skipReason.length > 0) {
+                    [batch.notes addObject:[NSString stringWithFormat:@"%@：%@", job.name, job.skipReason]];
+                } else {
+                    runnable++;
+                }
+            }
+            if (runnable == 0) {
+                [self finishShopeeBatch:batch];
+                return;
+            }
+            batch.overlay = [ABProgressOverlay showInView:[self hostViewForController:controller] title:[NSString stringWithFormat:@"正在还原「%@」", backup.preferredTitle] cancelHandler:^{
+                batch.cancelled = YES;
+                for (ABBackupEngine *running in batch.engines) {
+                    [running cancel];
+                }
+            }];
+            [batch.overlay setShowsOnlyProgress:YES];
+            [self pumpShopeeBatch:batch];
+        });
+    });
 }
 
 + (void)cleanShopeeSevenFromViewController:(UIViewController *)controller completion:(dispatch_block_t)completion {
@@ -334,6 +491,11 @@
                     [engine cancel];
                 }
             }];
+            if (kind == 0) {
+                NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"ab-seven-build-%@", [NSUUID UUID].UUIDString]];
+                batch.tempDirectory = [NSURL fileURLWithPath:path isDirectory:YES];
+                [[NSFileManager defaultManager] createDirectoryAtURL:batch.tempDirectory withIntermediateDirectories:YES attributes:nil error:nil];
+            }
             if (kind == 1) {
                 [batch.overlay setShowsOnlyProgress:YES];
             }
@@ -403,20 +565,74 @@
                 next(error);
             }];
         } else {
-            [engine backupApp:job.app options:[ABBackupOptions currentOptions] progress:^(__unused NSString *message, __unused double fraction, __unused uint64_t bytesDone, __unused uint64_t bytesTotal) {
+            [engine backupApp:job.app options:[ABBackupOptions currentOptions] toDirectory:held.tempDirectory progress:^(__unused NSString *message, __unused double fraction, __unused uint64_t bytesDone, __unused uint64_t bytesTotal) {
                 [self refreshShopeeBatch:held];
-            } completion:^(__unused NSURL *archiveURL, NSError *error) {
+            } completion:^(NSURL *archiveURL, NSError *error) {
+                if (!error) {
+                    job.outputURL = archiveURL;
+                }
                 next(error);
             }];
         }
     }
     [self refreshShopeeBatch:batch];
     if (batch.inflight == 0 && (batch.cancelled || batch.index >= runnable.count)) {
+        if (batch.kind == 0 && !batch.packing) {
+            batch.packing = YES;
+            if (batch.cancelled) {
+                [batch.notes addObject:@"已停止，没备份完的国家不会放进这一份"];
+            }
+            [self packShopeeBatch:batch];
+            return;
+        }
         if (batch.cancelled) {
             [batch.notes addObject:@"已停止，还没开始的国家没有继续"];
         }
         [self finishShopeeBatch:batch];
     }
+}
+
++ (void)packShopeeBatch:(ABShopeeBatch *)batch {
+    NSMutableArray<NSDictionary *> *members = [NSMutableArray array];
+    for (ABShopeeJob *job in batch.jobs) {
+        if (!job.outputURL || job.app.bundleIdentifier.length == 0) {
+            continue;
+        }
+        [members addObject:@{
+            @"url": job.outputURL,
+            @"bundleIdentifier": job.app.bundleIdentifier,
+            @"displayName": job.name ?: job.app.bundleIdentifier
+        }];
+    }
+    [batch.overlay updateCountMessage:@"正在合成一份七国备份" fraction:1 done:batch.doneNames.count total:MAX([self runnableJobs:batch].count, 1)];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSError *error = nil;
+        NSURL *archive = members.count > 0 ? [ABBackupEngine writeShopeeBundleWithMembers:members error:&error] : nil;
+        if (!archive && members.count > 0) {
+            NSURL *backups = [ABBackupEngine backupDirectoryURL:nil];
+            for (NSDictionary *member in members) {
+                NSURL *source = member[@"url"];
+                if (!backups || ![source isKindOfClass:[NSURL class]]) {
+                    continue;
+                }
+                NSURL *target = [backups URLByAppendingPathComponent:source.lastPathComponent];
+                [[NSFileManager defaultManager] moveItemAtURL:source toURL:target error:nil];
+            }
+        }
+        if (batch.tempDirectory) {
+            [[NSFileManager defaultManager] removeItemAtURL:batch.tempDirectory error:nil];
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (archive) {
+                [batch.notes insertObject:@"已合成一份七国备份。列表里只显示这一份，点它即可还原，也可以改备注。" atIndex:0];
+            } else if (members.count > 0) {
+                [batch.notes addObject:[NSString stringWithFormat:@"合成失败，已保留单独的国家备份。%@", error.localizedDescription ?: @""]];
+            } else {
+                [batch.notes addObject:@"没有生成七国备份"];
+            }
+            [self finishShopeeBatch:batch];
+        });
+    });
 }
 
 + (void)finishShopeeBatch:(ABShopeeBatch *)batch {

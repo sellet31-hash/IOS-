@@ -3,6 +3,8 @@
 @implementation ABShopeeMarket
 @end
 
+NSString *const ABShopeeSevenBundleIdentifier = @"com.local.appbackup.shopee-seven";
+
 @implementation ABShopeeMarkets
 
 + (ABShopeeMarket *)market:(NSString *)bundleIdentifier name:(NSString *)name {

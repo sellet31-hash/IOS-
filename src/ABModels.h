@@ -50,6 +50,7 @@ NSString *ABFormatDate(NSDate *date);
 @property (nonatomic, strong) NSDate *createdAt;
 @property (nonatomic, strong) NSDate *lastUsedAt;
 @property (nonatomic) uint64_t fileSize;
+@property (nonatomic) BOOL combined;
 - (NSString *)preferredTitle;
 - (NSString *)summaryText;
 @end

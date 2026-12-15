@@ -1,5 +1,6 @@
 #import "ABBackupEngine.h"
 #import "ABAppLibrary.h"
+#import "ABShopeeMarkets.h"
 #import "ABTarArchive.h"
 #import <dirent.h>
 #import <dlfcn.h>
@@ -223,15 +224,32 @@ static const uint64_t ABSpaceMargin = 64ull * 1024ull * 1024ull;
             continue;
         }
         NSString *bundleID = [manifest[@"bundleIdentifier"] isKindOfClass:[NSString class]] ? manifest[@"bundleIdentifier"] : @"";
-        if (bundleID.length == 0) {
+        BOOL combined = [manifest[@"kind"] isEqual:@"shopee-seven"] || [bundleID isEqualToString:ABShopeeSevenBundleIdentifier];
+        if (bundleID.length == 0 && !combined) {
             failed++;
             continue;
         }
         ABBackupInfo *info = [ABBackupInfo new];
         info.fileURL = file;
-        info.bundleIdentifier = bundleID;
-        info.displayName = [manifest[@"displayName"] isKindOfClass:[NSString class]] && [manifest[@"displayName"] length] > 0 ? manifest[@"displayName"] : bundleID;
-        info.shortVersion = [manifest[@"shortVersion"] isKindOfClass:[NSString class]] ? manifest[@"shortVersion"] : @"";
+        info.combined = combined;
+        info.bundleIdentifier = combined ? ABShopeeSevenBundleIdentifier : bundleID;
+        info.displayName = [manifest[@"displayName"] isKindOfClass:[NSString class]] && [manifest[@"displayName"] length] > 0 ? manifest[@"displayName"] : (combined ? @"虾皮七国" : bundleID);
+        if (combined) {
+            NSMutableArray<NSString *> *names = [NSMutableArray array];
+            NSArray *members = [manifest[@"members"] isKindOfClass:[NSArray class]] ? manifest[@"members"] : @[];
+            for (NSDictionary *member in members) {
+                if (![member isKindOfClass:[NSDictionary class]]) {
+                    continue;
+                }
+                NSString *name = [member[@"displayName"] isKindOfClass:[NSString class]] ? member[@"displayName"] : @"";
+                if (name.length > 0) {
+                    [names addObject:name];
+                }
+            }
+            info.shortVersion = names.count > 0 ? [names componentsJoinedByString:@"、"] : @"七国";
+        } else {
+            info.shortVersion = [manifest[@"shortVersion"] isKindOfClass:[NSString class]] ? manifest[@"shortVersion"] : @"";
+        }
         NSDictionary *metadata = [self metadataForArchive:file];
         info.customName = [metadata[@"customName"] isKindOfClass:[NSString class]] ? metadata[@"customName"] : @"";
         info.lastUsedAt = [self dateFromMetadata:metadata[@"lastUsedAt"]];
@@ -624,7 +642,94 @@ static uint64_t ABFreeBytes(NSString *path) {
     return url;
 }
 
-- (NSURL *)performBackupForApp:(ABAppInfo *)app options:(ABBackupOptions *)options progress:(ABProgressBlock)progress error:(NSError **)error {
++ (NSURL *)writeShopeeBundleWithMembers:(NSArray<NSDictionary *> *)members error:(NSError **)error {
+    if (members.count == 0) {
+        if (error) {
+            *error = ABMakeError(ABErrorFailed, @"没有可以合成的国家备份");
+        }
+        return nil;
+    }
+    NSError *directoryError = nil;
+    NSURL *directory = [self backupDirectoryURL:&directoryError];
+    if (!directory) {
+        if (error) {
+            *error = directoryError;
+        }
+        return nil;
+    }
+    NSDateFormatter *formatter = [NSDateFormatter new];
+    formatter.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    formatter.dateFormat = @"yyyyMMdd-HHmmss";
+    NSString *base = [NSString stringWithFormat:@"ShopeeSeven_%@", [formatter stringFromDate:[NSDate date]]];
+    NSFileManager *manager = [NSFileManager defaultManager];
+    NSURL *destination = [directory URLByAppendingPathComponent:[base stringByAppendingPathExtension:@"abackup"]];
+    NSInteger suffix = 2;
+    while ([manager fileExistsAtPath:destination.path]) {
+        destination = [directory URLByAppendingPathComponent:[[NSString stringWithFormat:@"%@-%ld", base, (long)suffix] stringByAppendingPathExtension:@"abackup"]];
+        suffix++;
+    }
+    NSMutableArray<NSDictionary *> *listed = [NSMutableArray array];
+    NSMutableArray<ABFileItem *> *items = [NSMutableArray array];
+    for (NSDictionary *member in members) {
+        NSURL *fileURL = member[@"url"];
+        NSString *bundleID = member[@"bundleIdentifier"];
+        NSString *name = member[@"displayName"];
+        if (![fileURL isKindOfClass:[NSURL class]] || bundleID.length == 0 || ![manager fileExistsAtPath:fileURL.path]) {
+            continue;
+        }
+        NSString *archiveName = [@"members" stringByAppendingPathComponent:[bundleID stringByAppendingPathExtension:@"abackup"]];
+        ABFileItem *item = [ABFileItem new];
+        item.archivePath = archiveName;
+        item.relativePath = name.length ? name : bundleID;
+        item.sourcePath = fileURL.path;
+        item.mode = 0644;
+        item.mtime = (int64_t)[NSDate date].timeIntervalSince1970;
+        [items addObject:item];
+        [listed addObject:@{
+            @"bundleIdentifier": bundleID,
+            @"displayName": name.length ? name : bundleID,
+            @"file": archiveName
+        }];
+    }
+    if (items.count == 0) {
+        if (error) {
+            *error = ABMakeError(ABErrorFailed, @"没有可以合成的国家备份");
+        }
+        return nil;
+    }
+    NSISO8601DateFormatter *iso = [NSISO8601DateFormatter new];
+    iso.formatOptions = NSISO8601DateFormatWithInternetDateTime;
+    NSDictionary *manifest = @{
+        @"formatVersion": @2,
+        @"kind": @"shopee-seven",
+        @"bundleIdentifier": ABShopeeSevenBundleIdentifier,
+        @"displayName": @"虾皮七国",
+        @"createdAt": [iso stringFromDate:[NSDate date]] ?: @"",
+        @"members": listed,
+        @"tool": @"AppBackup",
+        @"toolVersion": ABToolVersion
+    };
+    NSString *manifestPath = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.plist", [NSUUID UUID].UUIDString]];
+    if (![manifest writeToFile:manifestPath atomically:YES]) {
+        if (error) {
+            *error = ABMakeError(ABErrorFailed, @"无法写入七国备份清单");
+        }
+        return nil;
+    }
+    NSError *writeError = nil;
+    BOOL wrote = [ABTarArchive writeManifestAtPath:manifestPath items:items toURL:destination onProgress:nil shouldStop:nil error:&writeError];
+    [manager removeItemAtPath:manifestPath error:nil];
+    if (!wrote) {
+        [manager removeItemAtURL:destination error:nil];
+        if (error) {
+            *error = writeError ?: ABMakeError(ABErrorFailed, @"合成七国备份失败");
+        }
+        return nil;
+    }
+    return destination;
+}
+
+- (NSURL *)performBackupForApp:(ABAppInfo *)app options:(ABBackupOptions *)options directory:(NSURL *)directory progress:(ABProgressBlock)progress error:(NSError **)error {
     if ([app.bundleIdentifier isEqualToString:ABBundleIdentifier]) {
         if (error) {
             *error = ABMakeError(ABErrorFailed, @"不能备份「应用备份」自己");
@@ -679,15 +784,15 @@ static uint64_t ABFreeBytes(NSString *path) {
         }
     }
     NSError *directoryError = nil;
-    NSURL *directory = [ABBackupEngine backupDirectoryURL:&directoryError];
-    if (!directory) {
+    NSURL *outputDirectory = directory ?: [ABBackupEngine backupDirectoryURL:&directoryError];
+    if (!outputDirectory) {
         if (error) {
             *error = directoryError;
         }
         return nil;
     }
     uint64_t overhead = (uint64_t)(items.count + 8) * 1024ull;
-    if (total > UINT64_MAX - overhead - ABSpaceMargin || ABFreeBytes(directory.path) < total + overhead + ABSpaceMargin) {
+    if (total > UINT64_MAX - overhead - ABSpaceMargin || ABFreeBytes(outputDirectory.path) < total + overhead + ABSpaceMargin) {
         if (error) {
             *error = ABMakeError(ABErrorSpace, [NSString stringWithFormat:@"可用空间不足，这份备份大约需要 %@", ABFormatBytes(total + overhead)]);
         }
@@ -709,7 +814,7 @@ static uint64_t ABFreeBytes(NSString *path) {
         @"toolVersion": ABToolVersion
     };
     NSString *manifestPath = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.plist", [NSUUID UUID].UUIDString]];
-    NSURL *destination = [self archiveURLForApp:app directory:directory];
+    NSURL *destination = [self archiveURLForApp:app directory:outputDirectory];
     if (![manifest writeToFile:manifestPath atomically:YES]) {
         if (error) {
             *error = ABMakeError(ABErrorFailed, @"无法写入备份清单");
@@ -1216,6 +1321,10 @@ static void ABCollectCleanTargetsForRoot(NSString *root, NSMutableArray<NSString
 }
 
 - (void)backupApp:(ABAppInfo *)app options:(ABBackupOptions *)options progress:(ABProgressBlock)progress completion:(ABBackupCompletion)completion {
+    [self backupApp:app options:options toDirectory:nil progress:progress completion:completion];
+}
+
+- (void)backupApp:(ABAppInfo *)app options:(ABBackupOptions *)options toDirectory:(NSURL *)directory progress:(ABProgressBlock)progress completion:(ABBackupCompletion)completion {
     NSError *startError = nil;
     if (![self beginOperation:&startError]) {
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -1225,7 +1334,7 @@ static void ABCollectCleanTargetsForRoot(NSString *root, NSMutableArray<NSString
     }
     dispatch_async(self.workQueue, ^{
         NSError *workError = nil;
-        NSURL *url = [self performBackupForApp:app options:options progress:progress error:&workError];
+        NSURL *url = [self performBackupForApp:app options:options directory:directory progress:progress error:&workError];
         [self endOperation];
         dispatch_async(dispatch_get_main_queue(), ^{
             completion(url, workError);

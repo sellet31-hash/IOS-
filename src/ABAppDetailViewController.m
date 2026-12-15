@@ -346,7 +346,7 @@
             [self refreshLocationAndBackups];
         }];
     }]];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"修改名称" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+    [sheet addAction:[UIAlertAction actionWithTitle:@"备注" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
         [ABBackupActions renameBackup:backup fromViewController:self completion:^{
             [self refreshLocationAndBackups];
         }];
