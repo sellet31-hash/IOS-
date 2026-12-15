@@ -501,6 +501,38 @@ static uint64_t ABFreeBytes(NSString *path) {
     return [attributes[NSFileSystemFreeSize] unsignedLongLongValue];
 }
 
+static NSLock *ABReserveLock;
+static uint64_t ABReservedBytes;
+
+static void ABReserveInit(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        ABReserveLock = [NSLock new];
+    });
+}
+
+static BOOL ABReserveBytes(NSString *path, uint64_t need) {
+    ABReserveInit();
+    [ABReserveLock lock];
+    BOOL available = ABFreeBytes(path) >= need + ABReservedBytes;
+    if (available) {
+        ABReservedBytes += need;
+    }
+    [ABReserveLock unlock];
+    return available;
+}
+
+static void ABReleaseBytes(uint64_t need) {
+    ABReserveInit();
+    [ABReserveLock lock];
+    if (ABReservedBytes >= need) {
+        ABReservedBytes -= need;
+    } else {
+        ABReservedBytes = 0;
+    }
+    [ABReserveLock unlock];
+}
+
 - (BOOL)collectDirectory:(NSURL *)directory
               archiveRoot:(NSString *)archiveRoot
            excludeCaches:(BOOL)excludeCaches
@@ -792,9 +824,16 @@ static uint64_t ABFreeBytes(NSString *path) {
         return nil;
     }
     uint64_t overhead = (uint64_t)(items.count + 8) * 1024ull;
-    if (total > UINT64_MAX - overhead - ABSpaceMargin || ABFreeBytes(outputDirectory.path) < total + overhead + ABSpaceMargin) {
+    if (total > UINT64_MAX - overhead - ABSpaceMargin) {
         if (error) {
-            *error = ABMakeError(ABErrorSpace, [NSString stringWithFormat:@"可用空间不足，这份备份大约需要 %@", ABFormatBytes(total + overhead)]);
+            *error = ABMakeError(ABErrorSpace, @"这份备份太大，无法估算所需空间");
+        }
+        return nil;
+    }
+    uint64_t reserved = total + overhead + ABSpaceMargin;
+    if (!ABReserveBytes(outputDirectory.path, reserved)) {
+        if (error) {
+            *error = ABMakeError(ABErrorSpace, [NSString stringWithFormat:@"可用空间不足，这份备份大约需要 %@", ABFormatBytes(reserved)]);
         }
         return nil;
     }
@@ -816,6 +855,7 @@ static uint64_t ABFreeBytes(NSString *path) {
     NSString *manifestPath = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.plist", [NSUUID UUID].UUIDString]];
     NSURL *destination = [self archiveURLForApp:app directory:outputDirectory];
     if (![manifest writeToFile:manifestPath atomically:YES]) {
+        ABReleaseBytes(reserved);
         if (error) {
             *error = ABMakeError(ABErrorFailed, @"无法写入备份清单");
         }
@@ -827,6 +867,7 @@ static uint64_t ABFreeBytes(NSString *path) {
         [self report:progress message:path.length ? path : @"正在打包" done:bytesWritten total:MAX(total, 1) force:NO];
     } shouldStop:stopped error:&writeError];
     [[NSFileManager defaultManager] removeItemAtPath:manifestPath error:nil];
+    ABReleaseBytes(reserved);
     if (!wrote) {
         [[NSFileManager defaultManager] removeItemAtURL:destination error:nil];
         if (error) {

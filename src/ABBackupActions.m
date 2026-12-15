@@ -293,7 +293,6 @@
 
 + (ABBackupInfo *)preferredCombinedBackup {
     NSArray<ABBackupInfo *> *backups = [ABBackupEngine allBackupsWithUnreadableCount:nil error:nil];
-    ABBackupInfo *used = nil;
     ABBackupInfo *newest = nil;
     for (ABBackupInfo *backup in backups) {
         if (!backup.combined) {
@@ -302,11 +301,8 @@
         if (!newest || [backup.createdAt ?: [NSDate distantPast] compare:newest.createdAt ?: [NSDate distantPast]] == NSOrderedDescending) {
             newest = backup;
         }
-        if (backup.lastUsedAt && (!used || [backup.lastUsedAt compare:used.lastUsedAt] == NSOrderedDescending)) {
-            used = backup;
-        }
     }
-    return used ?: newest;
+    return newest;
 }
 
 + (void)restoreShopeeSevenFromViewController:(UIViewController *)controller completion:(dispatch_block_t)completion {
@@ -354,6 +350,9 @@
         BOOL extracted = [ABTarArchive extractArchiveAtURL:backup.fileURL toURL:temp onProgress:nil shouldStop:^BOOL{
             return engine.cancelled;
         } error:&extractError];
+        if (extracted) {
+            [[ABAppLibrary sharedLibrary] reload];
+        }
         dispatch_async(dispatch_get_main_queue(), ^{
             [overlay dismiss];
             if (!extracted) {
@@ -369,7 +368,6 @@
                 return;
             }
             NSMutableArray<ABShopeeJob *> *jobs = [NSMutableArray array];
-            [[ABAppLibrary sharedLibrary] reload];
             for (NSDictionary *member in members) {
                 if (![member isKindOfClass:[NSDictionary class]]) {
                     continue;
@@ -494,7 +492,14 @@
             if (kind == 0) {
                 NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"ab-seven-build-%@", [NSUUID UUID].UUIDString]];
                 batch.tempDirectory = [NSURL fileURLWithPath:path isDirectory:YES];
-                [[NSFileManager defaultManager] createDirectoryAtURL:batch.tempDirectory withIntermediateDirectories:YES attributes:nil error:nil];
+                NSError *directoryError = nil;
+                if (![[NSFileManager defaultManager] createDirectoryAtURL:batch.tempDirectory withIntermediateDirectories:YES attributes:nil error:&directoryError]) {
+                    [batch.overlay dismiss];
+                    batch.overlay = nil;
+                    [batch.notes addObject:directoryError.localizedDescription ?: @"无法创建临时目录，已取消，避免生成 7 个分散备份"];
+                    [self finishShopeeBatch:batch];
+                    return;
+                }
             }
             if (kind == 1) {
                 [batch.overlay setShowsOnlyProgress:YES];
@@ -518,7 +523,8 @@
     NSUInteger total = [self runnableJobs:batch].count;
     double fraction = total == 0 ? 0 : (double)batch.doneNames.count / (double)total;
     NSString *names = batch.activeNames.count > 0 ? [batch.activeNames componentsJoinedByString:@"、"] : batch.actionTitle;
-    [batch.overlay updateCountMessage:[NSString stringWithFormat:@"%@（同时 %lu 个）", names, (unsigned long)MAX(batch.inflight, 1)] fraction:fraction done:batch.doneNames.count total:MAX(total, 1)];
+    NSString *message = batch.inflight > 1 ? [NSString stringWithFormat:@"%@（同时 %lu 个）", names, (unsigned long)batch.inflight] : names;
+    [batch.overlay updateCountMessage:message fraction:fraction done:batch.doneNames.count total:MAX(total, 1)];
 }
 
 + (void)pumpShopeeBatch:(ABShopeeBatch *)batch {
@@ -535,7 +541,9 @@
         [batch.engines addObject:engine];
         ABShopeeBatch *held = batch;
         void (^next)(NSError *) = ^(NSError *error) {
-            held.inflight -= 1;
+            if (held.inflight > 0) {
+                held.inflight -= 1;
+            }
             [held.activeNames removeObject:job.name];
             if (error.code == ABErrorCancelled && [error.domain isEqualToString:ABErrorDomain]) {
                 held.cancelled = YES;
@@ -550,9 +558,6 @@
             [engine restoreBackupAtURL:job.backup.fileURL bundleIdentifier:job.backup.bundleIdentifier progress:^(__unused NSString *message, __unused double fraction, __unused uint64_t bytesDone, __unused uint64_t bytesTotal) {
                 [self refreshShopeeBatch:held];
             } completion:^(NSArray<NSString *> *warnings, NSError *error) {
-                if (!error) {
-                    [ABBackupEngine markBackupUsedAtURL:job.backup.fileURL];
-                }
                 if (warnings.count > 0 && !error) {
                     [held.notes addObject:[NSString stringWithFormat:@"%@：%@", job.name, [warnings componentsJoinedByString:@" "]]];
                 }
@@ -608,15 +613,25 @@
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSError *error = nil;
         NSURL *archive = members.count > 0 ? [ABBackupEngine writeShopeeBundleWithMembers:members error:&error] : nil;
+        BOOL keptSeparate = NO;
         if (!archive && members.count > 0) {
             NSURL *backups = [ABBackupEngine backupDirectoryURL:nil];
+            NSFileManager *files = [NSFileManager defaultManager];
             for (NSDictionary *member in members) {
                 NSURL *source = member[@"url"];
-                if (!backups || ![source isKindOfClass:[NSURL class]]) {
+                if (!backups || ![source isKindOfClass:[NSURL class]] || ![files fileExistsAtPath:source.path]) {
                     continue;
                 }
-                NSURL *target = [backups URLByAppendingPathComponent:source.lastPathComponent];
-                [[NSFileManager defaultManager] moveItemAtURL:source toURL:target error:nil];
+                NSString *base = source.lastPathComponent.stringByDeletingPathExtension;
+                NSURL *target = [backups URLByAppendingPathComponent:[base stringByAppendingPathExtension:@"abackup"]];
+                NSInteger suffix = 2;
+                while ([files fileExistsAtPath:target.path]) {
+                    target = [backups URLByAppendingPathComponent:[[NSString stringWithFormat:@"%@-%ld", base, (long)suffix] stringByAppendingPathExtension:@"abackup"]];
+                    suffix++;
+                }
+                if ([files copyItemAtURL:source toURL:target error:nil]) {
+                    keptSeparate = YES;
+                }
             }
         }
         if (batch.tempDirectory) {
@@ -626,7 +641,7 @@
             if (archive) {
                 [batch.notes insertObject:@"已合成一份七国备份。列表里只显示这一份，点它即可还原，也可以改备注。" atIndex:0];
             } else if (members.count > 0) {
-                [batch.notes addObject:[NSString stringWithFormat:@"合成失败，已保留单独的国家备份。%@", error.localizedDescription ?: @""]];
+                [batch.notes addObject:keptSeparate ? [NSString stringWithFormat:@"合成失败，已改成单独保留。%@", error.localizedDescription ?: @""] : (error.localizedDescription ?: @"合成七国备份失败")];
             } else {
                 [batch.notes addObject:@"没有生成七国备份"];
             }
