@@ -14,7 +14,9 @@ if [[ -z "${STAGE}" || ! -d "${STAGE}" ]]; then
   exit 1
 fi
 
-env -u THEOS_STAGING_DIR make -C "${ROOT}/DeviceSpoof" all FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
+echo "Building DeviceSpoof"
+env -u THEOS_PROJECT_DIR -u THEOS_STAGING_DIR -u THEOS_LAYOUT_DIR -u THEOS_PACKAGE_DIR -u THEOS_OBJ_DIR \
+  make -C "${ROOT}/DeviceSpoof" all FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
 
 dylib=""
 newest=0

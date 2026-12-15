@@ -2,6 +2,7 @@
 
 #import <spawn.h>
 #import <signal.h>
+#import <stdlib.h>
 #import <sys/wait.h>
 #import <unistd.h>
 
