@@ -4,6 +4,7 @@
 #import "ABBackupEngine.h"
 #import "ABChrome.h"
 #import "ABIcon.h"
+#import "ABShopeeMarkets.h"
 #import <QuartzCore/QuartzCore.h>
 
 @interface ABBackupListViewController () <UISearchResultsUpdating>
@@ -100,7 +101,7 @@
     NSArray<ABBackupInfo *> *visible = [self visibleBackups];
     for (NSUInteger index = 0; index < visible.count; index++) {
         if ([visible[index].fileURL.path isEqualToString:self.pinnedPath]) {
-            NSIndexPath *path = [NSIndexPath indexPathForRow:(NSInteger)index inSection:0];
+            NSIndexPath *path = [NSIndexPath indexPathForRow:(NSInteger)index inSection:1];
             [self.tableView scrollToRowAtIndexPath:path atScrollPosition:UITableViewScrollPositionMiddle animated:YES];
             [self.tableView selectRowAtIndexPath:path animated:NO scrollPosition:UITableViewScrollPositionNone];
             return;
@@ -123,17 +124,7 @@
 }
 
 - (void)updateEmptyState {
-    if (!self.loaded || [self visibleBackups].count > 0) {
-        self.tableView.backgroundView = nil;
-        return;
-    }
-    UILabel *label = [[UILabel alloc] initWithFrame:self.tableView.bounds];
-    label.textAlignment = NSTextAlignmentCenter;
-    label.numberOfLines = 0;
-    label.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
-    label.textColor = UIColor.secondaryLabelColor;
-    label.text = self.searchText.length > 0 ? @"没有匹配的备份" : @"还没有备份。\n到「应用」里选择一个应用。";
-    self.tableView.backgroundView = label;
+    self.tableView.backgroundView = nil;
 }
 
 - (void)updateSearchResultsForSearchController:(UISearchController *)searchController {
@@ -142,14 +133,42 @@
     [self updateEmptyState];
 }
 
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    return 2;
+}
+
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    if (section == 0) {
+        return 2;
+    }
     if (!self.loaded) {
         return 1;
     }
     return [self visibleBackups].count;
 }
 
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    return section == 0 ? @"虾皮七国" : nil;
+}
+
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.section == 0) {
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"shopee"];
+        if (!cell) {
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"shopee"];
+        }
+        BOOL backup = indexPath.row == 0;
+        UIListContentConfiguration *config = [UIListContentConfiguration subtitleCellConfiguration];
+        config.text = backup ? @"一键备份七国" : @"一键还原七国";
+        config.secondaryText = backup ? @"只备份已安装的七国虾皮" : @"只还原这七国最近使用的备份";
+        config.secondaryTextProperties.color = UIColor.secondaryLabelColor;
+        config.image = [UIImage systemImageNamed:backup ? @"archivebox" : @"arrow.counterclockwise"];
+        config.imageProperties.tintColor = ABAccentColor();
+        cell.contentConfiguration = config;
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+        return cell;
+    }
     UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"backup"];
     if (!cell) {
         cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"backup"];
@@ -184,8 +203,17 @@
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    if (section == 0) {
+        return [NSString stringWithFormat:@"只处理%@。对应 sg、my、id、th、vn、ph、br，不含台湾，也不动其他应用。", [ABShopeeMarkets countryList]];
+    }
     if (!self.loaded) {
         return nil;
+    }
+    if (self.searchText.length > 0 && [self visibleBackups].count == 0) {
+        return @"没有匹配的备份";
+    }
+    if ([self visibleBackups].count == 0) {
+        return @"还没有备份。可以先一键备份七国，或到「应用」里选择一个应用。";
     }
     if (self.unreadableCount > 0) {
         return [NSString stringWithFormat:@"有 %lu 个文件无法读取。可用的备份在「文件」App 的「应用备份 / Backups」。", (unsigned long)self.unreadableCount];
@@ -225,6 +253,18 @@
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (indexPath.section == 0) {
+        if (indexPath.row == 0) {
+            [ABBackupActions backupShopeeSevenFromViewController:self completion:^{
+                [self reloadBackups];
+            }];
+        } else {
+            [ABBackupActions restoreShopeeSevenFromViewController:self completion:^{
+                [self reloadBackups];
+            }];
+        }
+        return;
+    }
     if (!self.loaded || indexPath.row >= (NSInteger)[self visibleBackups].count) {
         return;
     }
@@ -232,7 +272,7 @@
 }
 
 - (UISwipeActionsConfiguration *)tableView:(UITableView *)tableView trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath {
-    if (!self.loaded || indexPath.row >= (NSInteger)[self visibleBackups].count) {
+    if (indexPath.section == 0 || !self.loaded || indexPath.row >= (NSInteger)[self visibleBackups].count) {
         return nil;
     }
     ABBackupInfo *backup = [self visibleBackups][indexPath.row];

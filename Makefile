@@ -17,6 +17,7 @@ AppBackup_FILES := \
 	src/ABBackupEngine.m \
 	src/ABProgressOverlay.m \
 	src/ABBackupActions.m \
+	src/ABShopeeMarkets.m \
 	src/ABAppListViewController.m \
 	src/ABAppDetailViewController.m \
 	src/ABBackupListViewController.m \

@@ -1,6 +1,34 @@
 #import "ABBackupActions.h"
+#import "ABAppLibrary.h"
 #import "ABBackupEngine.h"
 #import "ABProgressOverlay.h"
+#import "ABShopeeMarkets.h"
+
+@interface ABShopeeJob : NSObject
+@property (nonatomic, copy) NSString *name;
+@property (nonatomic, strong, nullable) ABAppInfo *app;
+@property (nonatomic, strong, nullable) ABBackupInfo *backup;
+@property (nonatomic, copy, nullable) NSString *skipReason;
+@end
+
+@implementation ABShopeeJob
+@end
+
+@interface ABShopeeBatch : NSObject
+@property (nonatomic) BOOL cancelled;
+@property (nonatomic) NSUInteger index;
+@property (nonatomic, copy) NSArray<ABShopeeJob *> *jobs;
+@property (nonatomic, strong) NSMutableArray<NSString *> *doneNames;
+@property (nonatomic, strong) NSMutableArray<NSString *> *notes;
+@property (nonatomic, weak) UIViewController *controller;
+@property (nonatomic, copy) dispatch_block_t completion;
+@property (nonatomic, strong) ABProgressOverlay *overlay;
+@property (nonatomic, copy) NSString *actionTitle;
+@property (nonatomic) BOOL restoring;
+@end
+
+@implementation ABShopeeBatch
+@end
 
 @implementation ABBackupActions
 
@@ -182,6 +210,207 @@
     }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     [self presentAlert:alert from:controller sourceView:nil];
+}
+
++ (ABAppInfo *)installedShopeeApp:(ABShopeeMarket *)market {
+    ABAppLibrary *library = [ABAppLibrary sharedLibrary];
+    ABAppInfo *exact = [library appForBundleIdentifier:market.bundleIdentifier];
+    if (exact) {
+        return exact;
+    }
+    NSString *suffix = [@"." stringByAppendingString:market.bundleIdentifier.lastPathComponent.lowercaseString];
+    for (ABAppInfo *app in [library installedApps]) {
+        NSString *bundleIdentifier = app.bundleIdentifier.lowercaseString;
+        if ([bundleIdentifier containsString:@"shopee"] && [bundleIdentifier hasSuffix:suffix] && ![bundleIdentifier hasSuffix:@".tw"]) {
+            return app;
+        }
+    }
+    return nil;
+}
+
++ (ABBackupInfo *)preferredBackupForBundle:(NSString *)bundleIdentifier in:(NSArray<ABBackupInfo *> *)backups {
+    ABBackupInfo *used = nil;
+    ABBackupInfo *newest = nil;
+    for (ABBackupInfo *backup in backups) {
+        if (![backup.bundleIdentifier isEqualToString:bundleIdentifier]) {
+            continue;
+        }
+        NSDate *created = backup.createdAt ?: [NSDate dateWithTimeIntervalSince1970:0];
+        NSDate *newestCreated = newest.createdAt ?: [NSDate dateWithTimeIntervalSince1970:0];
+        if (!newest || [created compare:newestCreated] == NSOrderedDescending) {
+            newest = backup;
+        }
+        if (backup.lastUsedAt && (!used || [backup.lastUsedAt compare:used.lastUsedAt] == NSOrderedDescending)) {
+            used = backup;
+        }
+    }
+    return used ?: newest;
+}
+
++ (NSArray<ABShopeeJob *> *)jobsForRestore:(BOOL)restore {
+    [[ABAppLibrary sharedLibrary] reload];
+    NSArray<ABBackupInfo *> *backups = restore ? [ABBackupEngine allBackupsWithUnreadableCount:nil error:nil] : nil;
+    NSMutableArray<ABShopeeJob *> *jobs = [NSMutableArray array];
+    for (ABShopeeMarket *market in [ABShopeeMarkets countries]) {
+        ABShopeeJob *job = [ABShopeeJob new];
+        job.name = market.name;
+        ABAppInfo *app = [self installedShopeeApp:market];
+        if (!app) {
+            job.skipReason = @"未安装";
+        } else if (restore) {
+            ABBackupInfo *backup = [self preferredBackupForBundle:app.bundleIdentifier in:backups];
+            if (!backup) {
+                backup = [self preferredBackupForBundle:market.bundleIdentifier in:backups];
+            }
+            if (!backup) {
+                job.skipReason = @"没有备份";
+            } else {
+                job.backup = backup;
+            }
+        } else {
+            job.app = app;
+        }
+        [jobs addObject:job];
+    }
+    return jobs;
+}
+
++ (void)backupShopeeSevenFromViewController:(UIViewController *)controller completion:(dispatch_block_t)completion {
+    [self runShopeeSevenRestoring:NO fromViewController:controller completion:completion];
+}
+
++ (void)restoreShopeeSevenFromViewController:(UIViewController *)controller completion:(dispatch_block_t)completion {
+    [self runShopeeSevenRestoring:YES fromViewController:controller completion:completion];
+}
+
++ (void)runShopeeSevenRestoring:(BOOL)restoring fromViewController:(UIViewController *)controller completion:(dispatch_block_t)completion {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSArray<ABShopeeJob *> *jobs = [self jobsForRestore:restoring];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            ABShopeeBatch *batch = [ABShopeeBatch new];
+            batch.jobs = jobs;
+            batch.controller = controller;
+            batch.completion = completion;
+            batch.restoring = restoring;
+            batch.actionTitle = restoring ? @"还原" : @"备份";
+            batch.doneNames = [NSMutableArray array];
+            batch.notes = [NSMutableArray array];
+            NSUInteger runnable = 0;
+            for (ABShopeeJob *job in jobs) {
+                if (job.skipReason.length > 0) {
+                    [batch.notes addObject:[NSString stringWithFormat:@"%@：%@", job.name, job.skipReason]];
+                } else {
+                    runnable++;
+                }
+            }
+            if (runnable == 0) {
+                [self finishShopeeBatch:batch];
+                return;
+            }
+            ABBackupEngine *engine = [ABBackupEngine sharedEngine];
+            batch.overlay = [ABProgressOverlay showInView:[self hostViewForController:controller] title:restoring ? @"正在还原虾皮七国" : @"正在备份虾皮七国" cancelHandler:^{
+                batch.cancelled = YES;
+                [engine cancel];
+            }];
+            if (restoring) {
+                [batch.overlay setShowsOnlyProgress:YES];
+            }
+            [self advanceShopeeBatch:batch];
+        });
+    });
+}
+
++ (NSArray<ABShopeeJob *> *)runnableJobs:(ABShopeeBatch *)batch {
+    NSMutableArray<ABShopeeJob *> *jobs = [NSMutableArray array];
+    for (ABShopeeJob *job in batch.jobs) {
+        if (job.skipReason.length == 0) {
+            [jobs addObject:job];
+        }
+    }
+    return jobs;
+}
+
++ (void)advanceShopeeBatch:(ABShopeeBatch *)batch {
+    if (batch.cancelled) {
+        [batch.notes addObject:@"已停止，后面的国家没有继续"];
+        [self finishShopeeBatch:batch];
+        return;
+    }
+    NSArray<ABShopeeJob *> *runnable = [self runnableJobs:batch];
+    if (batch.index >= runnable.count) {
+        [self finishShopeeBatch:batch];
+        return;
+    }
+    ABShopeeJob *job = runnable[batch.index];
+    NSUInteger position = batch.index + 1;
+    NSUInteger total = runnable.count;
+    ABBackupEngine *engine = [ABBackupEngine sharedEngine];
+    ABProgressBlock progress = ^(NSString *message, double fraction, uint64_t bytesDone, uint64_t bytesTotal) {
+        (void)message;
+        double overall = total == 0 ? 0 : ((double)batch.index + MIN(MAX(fraction, 0), 1)) / (double)total;
+        [batch.overlay updateMessage:[NSString stringWithFormat:@"%@ %lu/%lu", job.name, (unsigned long)position, (unsigned long)total] fraction:overall bytesDone:bytesDone bytesTotal:bytesTotal];
+    };
+    ABShopeeBatch *held = batch;
+    void (^next)(NSError *) = ^(NSError *error) {
+        if (error.code == ABErrorCancelled && [error.domain isEqualToString:ABErrorDomain]) {
+            held.cancelled = YES;
+            [self advanceShopeeBatch:held];
+            return;
+        }
+        if (error) {
+            [held.notes addObject:[NSString stringWithFormat:@"%@：%@", job.name, error.localizedDescription ?: @"没有完成"]];
+        } else {
+            [held.doneNames addObject:job.name];
+        }
+        held.index += 1;
+        [self advanceShopeeBatch:held];
+    };
+    if (batch.restoring) {
+        [engine restoreBackupAtURL:job.backup.fileURL bundleIdentifier:job.backup.bundleIdentifier progress:progress completion:^(NSArray<NSString *> *warnings, NSError *error) {
+            if (!error) {
+                [ABBackupEngine markBackupUsedAtURL:job.backup.fileURL];
+            }
+            if (warnings.count > 0 && !error) {
+                [held.notes addObject:[NSString stringWithFormat:@"%@：%@", job.name, [warnings componentsJoinedByString:@" "]]];
+            }
+            next(error);
+        }];
+        return;
+    }
+    [engine backupApp:job.app options:[ABBackupOptions currentOptions] progress:progress completion:^(NSURL *archiveURL, NSError *error) {
+        (void)archiveURL;
+        next(error);
+    }];
+}
+
++ (void)finishShopeeBatch:(ABShopeeBatch *)batch {
+    [batch.overlay dismiss];
+    batch.overlay = nil;
+    if (batch.completion) {
+        batch.completion();
+    }
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    if (batch.doneNames.count > 0) {
+        [parts addObject:[NSString stringWithFormat:@"已%@：%@", batch.actionTitle, [batch.doneNames componentsJoinedByString:@"、"]]];
+    } else {
+        [parts addObject:[NSString stringWithFormat:@"没有%@任何虾皮", batch.actionTitle]];
+    }
+    if (batch.notes.count > 0) {
+        [parts addObject:[batch.notes componentsJoinedByString:@"\n"]];
+    }
+    BOOL stopped = batch.cancelled;
+    BOOL failed = batch.doneNames.count == 0;
+    NSString *title = stopped ? @"已停止" : (failed ? [NSString stringWithFormat:@"没有%@", batch.actionTitle] : [NSString stringWithFormat:@"%@完成", batch.actionTitle]);
+    if (!stopped && !failed) {
+        UINotificationFeedbackGenerator *feedback = [UINotificationFeedbackGenerator new];
+        [feedback notificationOccurred:UINotificationFeedbackTypeSuccess];
+    }
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:[parts componentsJoinedByString:@"\n\n"] preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    UIViewController *controller = batch.controller;
+    if (controller) {
+        [self presentAlert:alert from:controller sourceView:nil];
+    }
 }
 
 @end

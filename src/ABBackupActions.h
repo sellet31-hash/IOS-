@@ -10,6 +10,8 @@ NS_ASSUME_NONNULL_BEGIN
 + (void)renameBackup:(ABBackupInfo *)backup fromViewController:(UIViewController *)controller completion:(dispatch_block_t)completion;
 + (void)shareBackup:(ABBackupInfo *)backup fromViewController:(UIViewController *)controller sourceView:(nullable UIView *)sourceView;
 + (void)confirmDelete:(ABBackupInfo *)backup fromViewController:(UIViewController *)controller completion:(dispatch_block_t)completion;
++ (void)backupShopeeSevenFromViewController:(UIViewController *)controller completion:(nullable dispatch_block_t)completion;
++ (void)restoreShopeeSevenFromViewController:(UIViewController *)controller completion:(nullable dispatch_block_t)completion;
 @end
 
 NS_ASSUME_NONNULL_END
