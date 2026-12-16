@@ -2,6 +2,7 @@
 #import "ABAppDetailViewController.h"
 #import "ABAppLibrary.h"
 #import "ABIcon.h"
+#import <objc/message.h>
 
 @interface ABAppListViewController () <UISearchResultsUpdating>
 @property (nonatomic, copy) NSArray<ABAppInfo *> *apps;
@@ -157,8 +158,9 @@ static uint64_t ABDirectorySize(NSString *path) {
     }
     UIListContentConfiguration *config = [UIListContentConfiguration valueCellConfiguration];
     config.imageProperties.maximumSize = CGSizeMake(40, 40);
-    if (@available(iOS 16.0, *)) {
-        config.imageProperties.reservedLayoutSize = CGSizeMake(40, 40);
+    SEL reservedSize = NSSelectorFromString(@"setReservedLayoutSize:");
+    if ([config.imageProperties respondsToSelector:reservedSize]) {
+        ((void (*)(id, SEL, CGSize))objc_msgSend)(config.imageProperties, reservedSize, CGSizeMake(40, 40));
     }
     config.imageProperties.cornerRadius = 9;
     config.textProperties.font = [UIFont systemFontOfSize:17];
