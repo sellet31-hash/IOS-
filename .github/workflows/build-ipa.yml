@@ -53,13 +53,25 @@ jobs:
           set +e
           make stage FINALPACKAGE=1 > "$RUNNER_TEMP/build.log" 2>&1
           code=$?
-          tail -n 80 "$RUNNER_TEMP/build.log"
+          cp "$RUNNER_TEMP/build.log" "$GITHUB_WORKSPACE/build.log"
           if [ "$code" -ne 0 ]; then
-            tail -n 40 "$RUNNER_TEMP/build.log" | while IFS= read -r line; do
+            echo "===== errors ====="
+            grep -nE "error:|fatal error|ld:|undefined reference|No rule to make|ldid|Error [0-9]+" build.log | head -n 40 || true
+            echo "===== tail ====="
+            tail -n 60 build.log
+            grep -nE "error:|fatal error|ld:|undefined reference|No rule to make|ldid" build.log | head -n 12 | while IFS= read -r line; do
               echo "::error title=Build IPA::$line"
             done
           fi
           exit "$code"
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4

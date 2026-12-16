@@ -29,7 +29,8 @@ AppBackup_FILES := \
 
 AppBackup_FRAMEWORKS := UIKit CoreGraphics QuartzCore
 AppBackup_LIBRARIES := z
-AppBackup_CFLAGS := -Isrc -Wno-deprecated-declarations -Wno-unused-command-line-argument
+AppBackup_LDFLAGS += -L$(THEOS)/sdks/iPhoneOS16.5.sdk/usr/lib
+AppBackup_CFLAGS := -Isrc -I$(THEOS)/sdks/iPhoneOS16.5.sdk/usr/include -Wno-deprecated-declarations -Wno-unused-command-line-argument
 AppBackup_OBJCFLAGS := -fobjc-arc
 AppBackup_CODESIGN_FLAGS := -Sentitlements.plist
 AppBackup_INSTALL_PATH := /Applications
