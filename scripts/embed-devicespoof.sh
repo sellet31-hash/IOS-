@@ -15,16 +15,13 @@ if [[ -z "${STAGE}" || ! -d "${STAGE}" ]]; then
 fi
 
 echo "Building DeviceSpoof"
-env -i \
-  PATH="${PATH}" \
-  HOME="${HOME}" \
-  THEOS="${THEOS}" \
+env -u THEOS_PROJECT_DIR -u THEOS_STAGING_DIR -u THEOS_LAYOUT_DIR -u THEOS_PACKAGE_DIR -u THEOS_OBJ_DIR \
   make -C "${ROOT}/DeviceSpoof" all FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
 
 dylib=""
 newest=0
 while IFS= read -r -d '' file; do
-  modified=$(stat -f %m "${file}")
+  modified=$(stat -c %Y "${file}" 2>/dev/null || stat -f %m "${file}")
   if (( modified > newest )); then
     newest=${modified}
     dylib=${file}
