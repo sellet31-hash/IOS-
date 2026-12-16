@@ -2,7 +2,7 @@
 #import "ABAppDetailViewController.h"
 #import "ABAppLibrary.h"
 #import "ABIcon.h"
-#import <objc/message.h>
+#import "ABChrome.h"
 
 @interface ABAppListViewController () <UISearchResultsUpdating>
 @property (nonatomic, copy) NSArray<ABAppInfo *> *apps;
@@ -157,12 +157,7 @@ static uint64_t ABDirectorySize(NSString *path) {
         cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"app"];
     }
     UIListContentConfiguration *config = [UIListContentConfiguration valueCellConfiguration];
-    config.imageProperties.maximumSize = CGSizeMake(40, 40);
-    SEL reservedSize = NSSelectorFromString(@"setReservedLayoutSize:");
-    if ([config.imageProperties respondsToSelector:reservedSize]) {
-        ((void (*)(id, SEL, CGSize))objc_msgSend)(config.imageProperties, reservedSize, CGSizeMake(40, 40));
-    }
-    config.imageProperties.cornerRadius = 9;
+    ABConfigureListImage(config.imageProperties, CGSizeMake(40, 40), 9);
     config.textProperties.font = [UIFont systemFontOfSize:17];
     config.secondaryTextProperties.font = [UIFont systemFontOfSize:15];
     config.secondaryTextProperties.color = UIColor.secondaryLabelColor;

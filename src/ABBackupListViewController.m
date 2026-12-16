@@ -194,8 +194,7 @@
     UIImage *icon = ABAppIcon(backup.bundleIdentifier);
     config.image = icon ?: [UIImage systemImageNamed:current ? @"checkmark.circle.fill" : @"archivebox"];
     config.imageProperties.tintColor = icon ? nil : (current ? ABAccentColor() : UIColor.secondaryLabelColor);
-    config.imageProperties.maximumSize = CGSizeMake(28, 28);
-    config.imageProperties.cornerRadius = 6;
+    ABConfigureListImage(config.imageProperties, CGSizeMake(28, 28), 6);
     cell.contentConfiguration = config;
     cell.backgroundConfiguration = current ? ABHighlightedCellBackground() : [UIBackgroundConfiguration listGroupedCellConfiguration];
     cell.accessoryType = current ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
