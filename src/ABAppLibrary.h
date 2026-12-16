@@ -20,6 +20,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (NSArray<ABAppInfo *> *)installedApps;
 - (nullable ABAppInfo *)appForBundleIdentifier:(NSString *)bundleIdentifier;
 - (nullable ABContainerLocation *)locationForBundleIdentifier:(NSString *)bundleIdentifier;
+- (NSArray<NSString *> *)keychainAccessGroupsForBundleIdentifier:(NSString *)bundleIdentifier;
 @end
 
 NS_ASSUME_NONNULL_END

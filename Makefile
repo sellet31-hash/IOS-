@@ -27,7 +27,7 @@ AppBackup_FILES := \
 	src/ABTweakInstaller.m \
 	src/abtar.c
 
-AppBackup_FRAMEWORKS := UIKit CoreGraphics QuartzCore
+AppBackup_FRAMEWORKS := UIKit CoreGraphics QuartzCore Security
 AppBackup_LIBRARIES := z
 AppBackup_LDFLAGS += -L$(THEOS)/sdks/iPhoneOS16.5.sdk/usr/lib
 AppBackup_CFLAGS := -Isrc -I$(THEOS)/sdks/iPhoneOS16.5.sdk/usr/include -Wno-deprecated-declarations -Wno-unused-command-line-argument

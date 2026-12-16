@@ -8,6 +8,7 @@
 #import <grp.h>
 #import <objc/message.h>
 #import <pwd.h>
+#import <Security/Security.h>
 #import <signal.h>
 #import <sys/stat.h>
 #import <sys/sysctl.h>
@@ -1189,20 +1190,45 @@ static BOOL ABRemoveTrackerSupportInDirectory(NSString *root) {
     return YES;
 }
 
+static void ABDeleteKeychainItemsForBundleIdentifier(NSString *bundleIdentifier) {
+    NSArray<NSString *> *groups = [[ABAppLibrary sharedLibrary] keychainAccessGroupsForBundleIdentifier:bundleIdentifier];
+    if (groups.count == 0) {
+        return;
+    }
+    NSArray *classes = @[
+        (__bridge id)kSecClassGenericPassword,
+        (__bridge id)kSecClassInternetPassword,
+        (__bridge id)kSecClassCertificate,
+        (__bridge id)kSecClassKey
+    ];
+    for (NSString *group in groups) {
+        for (id itemClass in classes) {
+            NSDictionary *query = @{
+                (__bridge id)kSecClass : itemClass,
+                (__bridge id)kSecAttrAccessGroup : group
+            };
+            SecItemDelete((__bridge CFDictionaryRef)query);
+        }
+    }
+}
+
 static void ABCollectCleanTargetsForRoot(NSString *root, NSMutableArray<NSString *> *removeOnly, NSMutableArray<NSString *> *recreateEmpty) {
     if (root.length == 0) {
         return;
     }
     NSFileManager *manager = [NSFileManager defaultManager];
     for (NSString *relative in @[
-        @"tmp", @"Library/Caches", @"Library/SplashBoard", @"Library/WebKit", @"Library/Cookies",
-        @"Library/HTTPStorages", @"Library/Saved Application State", @"Library/com.apple.WebKit.WebContent"
+        @"Documents", @"tmp", @"Library/Caches", @"Library/Cookies", @"Library/WebKit",
+        @"Library/HTTPStorages", @"Library/Preferences", @"Library/Application Support",
+        @"Library/SplashBoard", @"Library/Saved Application State",
+        @"Library/com.apple.WebKit.WebContent", @"Library/com.apple.WebKit.Networking"
     ]) {
         NSString *path = [root stringByAppendingPathComponent:relative];
         if (![manager fileExistsAtPath:path]) {
             continue;
         }
-        if ([relative isEqualToString:@"tmp"] || [relative hasPrefix:@"Library/Caches"] || [relative isEqualToString:@"Library/SplashBoard"]) {
+        BOOL recreate = [relative isEqualToString:@"Documents"] || [relative isEqualToString:@"tmp"] || [relative isEqualToString:@"Library/Preferences"] || [relative isEqualToString:@"Library/Application Support"] || [relative isEqualToString:@"Library/Caches"] || [relative isEqualToString:@"Library/SplashBoard"];
+        if (recreate) {
             [recreateEmpty addObject:path];
         } else {
             [removeOnly addObject:path];
@@ -1277,6 +1303,7 @@ static void ABCollectCleanTargetsForRoot(NSString *root, NSMutableArray<NSString
     }
     [self report:progress message:@"正在退出应用" done:0 total:1 force:YES];
     ABStopApplication(app.bundleIdentifier, location.bundleURL ?: app.bundleURL);
+    ABDeleteKeychainItemsForBundleIdentifier(app.bundleIdentifier);
     NSMutableArray<NSString *> *removeOnly = [NSMutableArray array];
     NSMutableArray<NSString *> *recreateEmpty = [NSMutableArray array];
     NSMutableArray<NSString *> *roots = [NSMutableArray arrayWithObject:container.path];
@@ -1288,6 +1315,7 @@ static void ABCollectCleanTargetsForRoot(NSString *root, NSMutableArray<NSString
     }
     NSUInteger total = removeOnly.count + recreateEmpty.count + roots.count + 1;
     NSUInteger index = 0;
+    NSMutableArray<NSString *> *failures = [NSMutableArray array];
     for (NSString *path in removeOnly) {
         if (self.cancelled) {
             if (error) {
@@ -1297,8 +1325,9 @@ static void ABCollectCleanTargetsForRoot(NSString *root, NSMutableArray<NSString
         }
         index++;
         [self report:progress message:[NSString stringWithFormat:@"正在删除 %@", path.lastPathComponent] done:index total:MAX(total, 1) force:YES];
-        if (![self removeDirectoryFully:path error:error]) {
-            return NO;
+        NSError *removeError = nil;
+        if (![self removeDirectoryFully:path error:&removeError] && removeError) {
+            [failures addObject:removeError.localizedDescription];
         }
     }
     for (NSString *path in recreateEmpty) {
@@ -1309,26 +1338,19 @@ static void ABCollectCleanTargetsForRoot(NSString *root, NSMutableArray<NSString
             return NO;
         }
         index++;
-        [self report:progress message:[NSString stringWithFormat:@"正在清理 %@", path.lastPathComponent] done:index total:MAX(total, 1) force:YES];
-        if (![self removeCacheDirectory:path error:error]) {
-            return NO;
+        [self report:progress message:[NSString stringWithFormat:@"正在清空 %@", path.lastPathComponent] done:index total:MAX(total, 1) force:YES];
+        NSError *removeError = nil;
+        if (![self removeCacheDirectory:path error:&removeError] && removeError) {
+            [failures addObject:removeError.localizedDescription];
         }
     }
+    if (failures.count > 0) {
+        if (error) {
+            *error = ABMakeError(ABErrorFailed, [failures componentsJoinedByString:@"\n"]);
+        }
+        return NO;
+    }
     for (NSString *root in roots) {
-        if (self.cancelled) {
-            if (error) {
-                *error = ABMakeError(ABErrorCancelled, @"已取消");
-            }
-            return NO;
-        }
-        index++;
-        [self report:progress message:@"正在重置本地标识" done:index total:MAX(total, 1) force:YES];
-        if (!ABScrubPreferencesInDirectory([root stringByAppendingPathComponent:@"Library/Preferences"])) {
-            if (error) {
-                *error = ABMakeError(ABErrorFailed, @"无法改写偏好设置里的设备标识");
-            }
-            return NO;
-        }
         ABRemoveTrackerSupportInDirectory(root);
     }
     index++;

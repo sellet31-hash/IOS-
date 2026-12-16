@@ -91,7 +91,7 @@
 }
 
 + (void)confirmCleanApp:(ABAppInfo *)app fromViewController:(UIViewController *)controller completion:(dispatch_block_t)completion {
-    NSString *message = [NSString stringWithFormat:@"会先退出「%@」。接着会删除缓存、Cookie、WebKit 数据和常见统计目录，并重写偏好设置里的设备标识。文档和已有备份会保留。\n\n系统级 IDFV 和钥匙串里的标识无法通过清理改变。若仍被风控，请删除应用后重装，或换一份备份恢复。", app.displayName];
+    NSString *message = [NSString stringWithFormat:@"会先退出「%@」，再清空它的文档、缓存、Cookie 和本地登录数据。已经做好的备份不会删。系统级 IDFV 清不掉。", app.displayName];
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"一键清理" message:message preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"清理" style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action) {
         [self cleanApp:app fromViewController:controller completion:completion];

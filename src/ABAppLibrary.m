@@ -399,6 +399,22 @@
     return apps;
 }
 
+- (NSArray<NSString *> *)keychainAccessGroupsForBundleIdentifier:(NSString *)bundleIdentifier {
+    id proxy = [self proxyForBundleIdentifier:bundleIdentifier];
+    NSDictionary *entitlements = [self value:proxy key:@"entitlements"];
+    id groups = [entitlements isKindOfClass:[NSDictionary class]] ? entitlements[@"keychain-access-groups"] : nil;
+    if (![groups isKindOfClass:[NSArray class]]) {
+        return @[];
+    }
+    NSMutableArray<NSString *> *result = [NSMutableArray array];
+    for (id group in groups) {
+        if ([group isKindOfClass:[NSString class]] && [(NSString *)group length] > 0) {
+            [result addObject:group];
+        }
+    }
+    return result;
+}
+
 - (ABContainerLocation *)locationForBundleIdentifier:(NSString *)bundleIdentifier {
     if (bundleIdentifier.length == 0) {
         return nil;
