@@ -157,7 +157,9 @@ static uint64_t ABDirectorySize(NSString *path) {
     }
     UIListContentConfiguration *config = [UIListContentConfiguration valueCellConfiguration];
     config.imageProperties.maximumSize = CGSizeMake(40, 40);
-    config.imageProperties.reservedLayoutSize = CGSizeMake(40, 40);
+    if (@available(iOS 16.0, *)) {
+        config.imageProperties.reservedLayoutSize = CGSizeMake(40, 40);
+    }
     config.imageProperties.cornerRadius = 9;
     config.textProperties.font = [UIFont systemFontOfSize:17];
     config.secondaryTextProperties.font = [UIFont systemFontOfSize:15];
