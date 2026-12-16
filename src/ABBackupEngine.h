@@ -9,6 +9,7 @@ typedef void (^ABRestoreCompletion)(NSArray<NSString *> *_Nullable warnings, NSE
 
 @interface ABBackupEngine : NSObject
 @property (atomic, readonly) BOOL busy;
+@property (atomic, readonly) BOOL cancelled;
 + (instancetype)sharedEngine;
 - (void)cancel;
 + (nullable NSURL *)backupDirectoryURL:(NSError *_Nullable *_Nullable)error;
