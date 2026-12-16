@@ -66,22 +66,6 @@ static abtar_status write_exact(FILE *fp, const void *bytes, size_t size) {
     return ABTAR_OK;
 }
 
-static abtar_status read_exact(FILE *fp, void *bytes, size_t size) {
-    char *cursor = (char *)bytes;
-    size_t done = 0;
-    while (done < size) {
-        size_t got = fread(cursor + done, 1, size - done, fp);
-        if (got == 0) {
-            if (feof(fp)) {
-                return ABTAR_ERR_FORMAT;
-            }
-            return ABTAR_ERR_IO;
-        }
-        done += got;
-    }
-    return ABTAR_OK;
-}
-
 static int cancelled(const abtar_writer *writer) {
     return writer->cancel && writer->cancel(writer->cancel_ctx);
 }
