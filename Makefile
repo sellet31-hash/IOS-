@@ -25,6 +25,7 @@ AppBackup_FILES := \
 	src/ABDeviceStore.m \
 	src/ABDeviceViewController.m \
 	src/ABTweakInstaller.m \
+	src/ABLaunchRepair.m \
 	src/abtar.c
 
 AppBackup_FRAMEWORKS := UIKit CoreGraphics QuartzCore Security
@@ -39,4 +40,5 @@ include $(THEOS_MAKE_PATH)/application.mk
 
 after-stage::
 	THEOS="$(THEOS)" THEOS_STAGING_DIR="$(THEOS_STAGING_DIR)" bash scripts/embed-devicespoof.sh || echo "DeviceSpoof was not embedded; the app package will still be built."
+	THEOS_STAGING_DIR="$(THEOS_STAGING_DIR)" bash scripts/stage-launch-repair-payload.sh
 	THEOS_STAGING_DIR="$(THEOS_STAGING_DIR)" bash scripts/make-ipa.sh
